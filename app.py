@@ -16,7 +16,7 @@ st.set_page_config(
 )
 
 st.title("AI-Powered WFM Feature Request Analyzer")
-st.subheader("Enhancement Request Management")
+st.subheader("Enhancement Request Handling")
 
 REQUIRED_COLUMNS = [
     "Request ID",
@@ -263,7 +263,8 @@ def inventory(df, state):
     merged = {rid for row in state["consolidated"].values() for rid in row["Source IDs"]}
     for row in rows:
         rid = row["Request ID"]
-        row["Status"] = "Consolidated" if rid in state["consolidated"] else "Merged" if rid in merged else "Active"
+        potential = {state["original_ids"][i] for n,g in enumerate(state["groups"] or [],1) if state["decisions"].get(n) in ("Potential Duplicate", "Deferred") and not any(state["original_ids"][j] in merged for j in g["ids"]) for i in g["ids"]}
+        row["Status"] = "Consolidated" if rid in state["consolidated"] else "Merged" if rid in merged else "Potential Duplicate" if rid in potential else "Active"
         row["Business Impact"] = effective(state, rid, "business_impact")
         row["Technical Complexity"] = effective(state, rid, "technical_complexity")
     return rows
@@ -345,7 +346,7 @@ def show_duplicates(df, state, dataset_id):
             st.error(f"Duplicate detection failed ({type(error).__name__}). Previous results retained.")
     if state["groups"] is None:
         return
-    pending = sum(state["decisions"].get(n, "Pending") in ("Pending", "Deferred")
+    pending = sum(state["decisions"].get(n, "Pending") in ("Pending", "Potential Duplicate")
                   and not any(df.iloc[i]["Request ID"] in merged_ids for i in g["ids"])
                   for n, g in enumerate(state["groups"], 1))
     st.metric("Unresolved Eligible Duplicate Groups", pending)
@@ -388,8 +389,8 @@ def show_duplicates(df, state, dataset_id):
                 state["decisions"][n] = "Rejected"
                 checkpoint()
                 st.rerun()
-            if c.button("Defer Decision", key=f"defer_{prefix}"):
-                state["decisions"][n] = "Deferred"
+            if c.button("Mark as Potential Duplicate", key=f"defer_{prefix}"):
+                state["decisions"][n] = "Potential Duplicate"
                 checkpoint()
                 st.rerun()
 
@@ -513,6 +514,76 @@ def format_grid(builder, columns, inventory_view=False):
     builder.configure_grid_options(getRowStyle=JsCode("function(p){" + lifecycle + "var colors={High:'#D9EAD3',Medium:'#FFF4CC',Low:'#F2DADD'}; var c=colors[p.data['Priority Band']]; return c ? {backgroundColor:c,color:'#222222'} : null;}"), suppressColumnVirtualisation=True)
 
 
+def excel_export(table, sheet_name, inventory_view=False):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet_name
+    ws.append(list(table.columns))
+    for cell in ws[1]:
+        cell.fill = PatternFill('solid', fgColor='243B53')
+        cell.font = Font(bold=True, color='FFFFFF')
+        cell.alignment = Alignment(wrap_text=True, vertical='center')
+    colors = {'High':'D9EAD3','Medium':'FFF4CC','Low':'F2DADD'}
+    dark = {'High':'B5D3AC','Medium':'EFDC91','Low':'E2B5BF'}
+    for row in table.to_dict('records'):
+        ws.append([None if pd.isna(v) else v for v in row.values()])
+        status, band = row.get('Status'), row.get('Priority Band')
+        color = colors.get(band)
+        if inventory_view:
+            color = {'Merged':'C5C7CA','Consolidated':'DCE9F8'}.get(status, color)
+        for cell in ws[ws.max_row]:
+            # User-supplied text must remain literal, never an Excel formula.
+            if isinstance(cell.value, str):
+                cell.data_type = 's'
+            if color:
+                cell.fill = PatternFill('solid', fgColor=color)
+            cell.alignment = Alignment(vertical='top', wrap_text=True)
+            if table.columns[cell.column-1] == 'Priority Score':
+                cell.number_format = '0.00'
+            if not inventory_view and status == 'Consolidated' and table.columns[cell.column-1] == 'Request ID':
+                cell.fill = PatternFill('solid', fgColor=dark.get(band,'DCE9F8'))
+                cell.font = Font(bold=True)
+    for i, name in enumerate(table.columns, 1):
+        ws.column_dimensions[get_column_letter(i)].width = 65 if name in ('Request Description','Reason/ Rationale') else 28 if name in ('Customer','Source IDs') else 20 if name == 'Request ID' else 15
+    ws.row_dimensions[1].height = 32
+    ws.freeze_panes = 'B2' if inventory_view else 'C2'
+    ws.auto_filter.ref = ws.dimensions
+    out = BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def table_exports(table, key, inventory_view=False):
+    import base64
+    import streamlit.components.v1 as components
+    # Encode the payload rather than interpolating visitor text into executable HTML.
+    safe = table.copy()
+    for col in safe.columns:
+        safe[col] = safe[col].map(lambda v: "'" + v if isinstance(v, str) and v.lstrip().startswith(('=', '+', '-', '@')) else v)
+    tsv = safe.to_csv(sep='\t', index=False, lineterminator='\r\n')
+    payload = base64.b64encode(tsv.encode('utf-8')).decode('ascii')
+    a, b = st.columns(2)
+    with a:
+        components.html("""<button id="copy" style="padding:8px 14px;border:1px solid #aaa;border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit">Copy Table to Clipboard</button><span id="status" role="status" style="margin-left:8px;font:13px sans-serif"></span><textarea id="fallback" hidden style="width:95%;height:40px"></textarea><script>
+        const text = new TextDecoder().decode(Uint8Array.from(atob('""" + payload + """'), c => c.charCodeAt(0)));
+        document.getElementById('copy').onclick = async () => {
+          const status = document.getElementById('status');
+          const field = document.getElementById('fallback');
+          try { await navigator.clipboard.writeText(text); status.textContent = 'Copied'; }
+          catch(e) { field.hidden=false; field.value=text; field.select();
+            try { if(document.execCommand('copy')) { field.hidden=true; status.textContent='Copied'; return; } } catch(e) {}
+            status.textContent='Press Ctrl+C to copy'; }
+        };
+        </script>""", height=95)
+    with b:
+        st.download_button('Export to Excel', data=excel_export(table, 'Inventory' if inventory_view else 'Prioritization', inventory_view), file_name=f'{key}.xlsx', mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', key=f'export_{key}', on_click='ignore')
+    st.caption('Exports include all saved rows in this table, regardless of grid filters or unsaved edits.')
+
+
 def show_editor(rows, state, dataset_id, weights):
     st.subheader("Enhancement Request Inventory")
     st.caption("Double-click Business Impact or Technical Complexity to edit active requests. Imported fields are read-only. Blue = consolidated; gray = merged (read-only). Enter a rationale and click Save Changes & Recalculate Priorities. Do not refresh the browser.")
@@ -540,6 +611,7 @@ def show_editor(rows, state, dataset_id, weights):
     edited = pd.DataFrame(response.data).copy() if response.data is not None else table.copy()
     reason = st.text_area("Reason for changes (required)", key=f"inventory_reason_{editor_key}")
     saved = st.button("Save Changes & Recalculate Priorities", key=f"inventory_save_{editor_key}", type="primary")
+    table_exports(table, "enhancement_request_inventory", inventory_view=True)
     if not saved:
         return
     if not set(table.columns).issubset(edited.columns) or len(edited) != len(table) or edited["Request ID"].duplicated().any() or set(edited["Request ID"]) != set(table["Request ID"]):
@@ -599,7 +671,7 @@ def show_editor(rows, state, dataset_id, weights):
             if rid in state["original_ids"]:
                 pos = state["original_ids"].index(rid)
                 for n,g in enumerate(state["groups"] or [],1):
-                    if pos in g["ids"] and state["decisions"].get(n,"Pending") in ("Pending","Deferred"):
+                    if pos in g["ids"] and state["decisions"].get(n,"Pending") in ("Pending","Potential Duplicate"):
                         state["decisions"][n] = "Stale"
         for col,val in delta.items():
             if col in ratings:
@@ -629,12 +701,102 @@ def show_priorities(rows, weights):
         builder = GridOptionsBuilder.from_dataframe(table)
         format_grid(builder, table.columns)
         AgGrid(table, gridOptions=builder.build(), update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
+        table_exports(table, "enhancement_request_prioritization")
+
+
+def allocate_request_id():
+    with closing(connect_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE IF NOT EXISTS request_id_sequence (id INTEGER PRIMARY KEY CHECK(id=1), next_id INTEGER NOT NULL)")
+        conn.execute("INSERT OR IGNORE INTO request_id_sequence VALUES (1, 100001)")
+        number = conn.execute("SELECT next_id FROM request_id_sequence WHERE id=1").fetchone()[0]
+        existing = set()
+        for records, workflow in conn.execute("SELECT records, workflow FROM datasets"):
+            saved = json.loads(workflow)
+            existing.update(str(r["Request ID"]).casefold() for r in json.loads(records))
+            existing.update(str(x).casefold() for x in saved.get("original_ids", []))
+            existing.update(str(x).casefold() for x in saved.get("consolidated", {}))
+            existing.update(str(r["Request ID"]).casefold() for r in saved.get("archived", []))
+            existing.update(str(r["Request ID"]).casefold() for r in saved.get("visitor_rows", []))
+        while f"F-WFM-{number}".casefold() in existing:
+            number += 1
+        conn.execute("UPDATE request_id_sequence SET next_id=? WHERE id=1", (number + 1,))
+        return f"F-WFM-{number}"
+
+
+def visitor_requests(df, state, dataset_id):
+    st.subheader("Add or Edit Enhancement Request")
+    visitors = {r["Request ID"] for r in state["visitor_rows"]}
+    merged = {rid for r in state["consolidated"].values() for rid in r["Source IDs"]}
+    options = [""] + [rid for rid in df["Request ID"] if rid in visitors and rid not in merged]
+    selected = st.selectbox("Create or edit", options, format_func=lambda x: x or "Add new enhancement request", key=f"visitor_select_{dataset_id}")
+    old = df.loc[df["Request ID"] == selected].iloc[0].to_dict() if selected else {}
+    # Only imported baseline accounts are available to public visitors.
+    catalog = {}
+    for row in df.to_dict("records"):
+        if row["Request ID"] in visitors:
+            continue
+        name = str(row["Customer"]).strip()
+        key = name.casefold()
+        entry = catalog.setdefault(key, (name, set()))
+        entry[1].add(int(row["Customer Tier"]))
+    customers = {name: next(iter(tiers)) for name, tiers in catalog.values() if len(tiers) == 1}
+    names = sorted(customers, key=str.casefold)
+    if not names:
+        st.error("No baseline customers with consistent tiers are available.")
+        return
+    old_customer = next((name for name in names if name.casefold() == str(old.get("Customer", "")).strip().casefold()), None)
+    st.text_input("Request ID", value=selected or "Assigned automatically on submission", disabled=True, key=f"visitor_id_{dataset_id}_{selected}")
+    customer = st.selectbox("Customer", names, index=names.index(old_customer) if old_customer else None,
+                            placeholder="Select an existing customer", key=f"visitor_customer_{dataset_id}_{selected}")
+    tier = customers.get(customer)
+    st.text_input("Customer Tier", value=str(tier) if tier is not None else "Select a customer", disabled=True,
+                  key=f"visitor_tier_{dataset_id}_{selected}_{tier}")
+    with st.form(f"visitor_form_{dataset_id}_{selected}"):
+        votes = st.number_input("Votes", 0, 1000000, int(old.get("Votes", 0)))
+        description = st.text_area("Request Description", value=str(old.get("Request Description", "")), max_chars=5000).strip()
+        rationale = st.text_area("Reason/Rationale", value=str(old.get("Reason/ Rationale", "")), max_chars=5000).strip()
+        if st.form_submit_button("Save Enhancement Request" if selected else "Add Enhancement Request"):
+            if customer not in customers or not description or not rationale:
+                st.error("Select an existing customer and complete all required fields.")
+                return
+            tier = customers[customer]
+            rid = selected or allocate_request_id()
+            record = {"Request ID":rid,"Customer":customer,"Customer Tier":int(tier),"Votes":int(votes),"Business Impact":None,"Technical Complexity":None,"Request Description":description,"Reason/ Rationale":rationale}
+            if selected:
+                if description != old["Request Description"] or rationale != old["Reason/ Rationale"]:
+                    if rid in state["analysis"]:
+                        state.setdefault("archived_analysis", {}).setdefault(rid, []).append(state["analysis"].pop(rid))
+                    state["overrides"].pop(rid, None)
+                    pos = state["original_ids"].index(rid)
+                    for n,g in enumerate(state["groups"] or [],1):
+                        if pos in g["ids"] and state["decisions"].get(n,"Pending") in ("Pending","Potential Duplicate","Rejected"):
+                            state["decisions"][n] = "Stale"
+                state["visitor_rows"] = [record if r["Request ID"] == rid else r for r in state["visitor_rows"]]
+            else:
+                state["visitor_rows"].append(record)
+                state["original_ids"].append(rid)
+            state["edit_notice"] = f"Enhancement request {rid} saved. Analyze it or enter ratings to rank it."
+            checkpoint()
+            st.rerun()
 
 
 def priority_weights(dataset_id, state):
     st.subheader("Prioritization Weights")
-    cols=st.columns(4)
-    return [cols[i].number_input(label,0,100,default,key=f"weight_{dataset_id}_{i}") for i,(label,default) in enumerate(zip(("Customer Tier (%)","Votes (%)","Business Impact (%)","Technical Complexity (%)"),state.get("weights", [30,25,15,30])))]
+    defaults = [30, 25, 15, 30]
+    keys = [f"weight_{dataset_id}_{i}" for i in range(4)]
+
+    def restore_defaults():
+        for key, value in zip(keys, defaults):
+            st.session_state[key] = value
+
+    cols = st.columns(4)
+    weights = [cols[i].number_input(label, 0, 100, default, key=keys[i])
+               for i, (label, default) in enumerate(zip(
+                   ("Customer Tier (%)", "Votes (%)", "Business Impact (%)", "Technical Complexity (%)"),
+                   state.get("weights", defaults)))]
+    st.button("Restore Default Weights", key=f"restore_weights_{dataset_id}", on_click=restore_defaults)
+    return weights
 
 
 uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"])
@@ -665,6 +827,10 @@ try:
         st.stop()
     def checkpoint():
         save_workflow(dataset_id, df, state)
+    state.setdefault("visitor_rows", [])
+    state["decisions"] = {k: "Potential Duplicate" if v == "Deferred" else v for k,v in state["decisions"].items()}
+    if state["visitor_rows"]:
+        df = pd.concat([df, pd.DataFrame(state["visitor_rows"])], ignore_index=True)
     for idx, rid in df["Request ID"].items():
         for col, value in state.get("edits", {}).get(rid, {}).items():
             df.at[idx, col] = value
@@ -681,6 +847,7 @@ try:
     if weights != state.get("weights"):
         state["weights"] = weights
         checkpoint()
+    visitor_requests(df,state,dataset_id)
     show_analysis(rows,state,dataset_id)
     show_duplicates(df,state,dataset_id)
     rows = inventory(df,state)

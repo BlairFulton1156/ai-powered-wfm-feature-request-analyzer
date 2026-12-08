@@ -4,6 +4,9 @@ import pandas as pd
 import json
 import hashlib
 import sqlite3
+import os
+import hmac
+import time
 from pathlib import Path
 from contextlib import closing
 from openai import OpenAI
@@ -15,6 +18,7 @@ st.set_page_config(
     layout="wide"
 )
 
+st.markdown("<style>[data-testid='stMainBlockContainer'] {max-width: 100%; padding-left: 1rem; padding-right: 1rem;}</style>", unsafe_allow_html=True)
 st.title("AI-Powered WFM Feature Request Analyzer")
 st.subheader("Enhancement Request Handling")
 
@@ -31,6 +35,41 @@ REQUIRED_COLUMNS = [
 
 
 DB_PATH = Path.home() / ".wfm-request-analyzer" / "backlog.sqlite3"
+
+
+def is_admin():
+    return bool(os.environ.get("WFM_ADMIN_PASSWORD")) and time.time() < st.session_state.get("admin_until", 0)
+
+
+def admin_access():
+    with st.sidebar:
+        st.subheader("Administrator Access")
+        if is_admin():
+            st.success("Master Administrator")
+            if st.button("Administrator Logout"):
+                st.session_state.pop("admin_until", None)
+                st.rerun()
+        else:
+            st.caption("Regular user — no login required.")
+            secret = os.environ.get("WFM_ADMIN_PASSWORD", "")
+            if not secret:
+                st.caption("Administrator login is not configured.")
+                return
+            if time.time() < st.session_state.get("admin_retry_after", 0):
+                st.warning("Wait before attempting another login.")
+                return
+            with st.form("admin_login", clear_on_submit=True):
+                password = st.text_input("Password", type="password")
+                if st.form_submit_button("Administrator Login"):
+                    if hmac.compare_digest(password.encode(), secret.encode()):
+                        st.session_state["admin_until"] = time.time() + 3600
+                        st.session_state.pop("admin_failures", None)
+                        st.rerun()
+                    else:
+                        failures = st.session_state.get("admin_failures", 0) + 1
+                        st.session_state["admin_failures"] = failures
+                        st.session_state["admin_retry_after"] = time.time() + min(60, 2 ** min(failures, 6))
+                        st.error("Incorrect password.")
 
 
 def connect_db():
@@ -182,6 +221,14 @@ Technical Complexity: 1 very simple localized change, 2 low complexity limited f
 5 very high complexity major architectural or integration change.
 Higher complexity means greater implementation difficulty.
 Complexity is preliminary and requires Engineering validation.
+Do not equate a simple functional request with a simple implementation.
+Consider hard-coded limits, legacy architecture, scalability, performance,
+component dependencies, refactoring and regression testing as possible risks,
+not established facts. For changes to existing limits, consider whether the
+limit is architectural rather than configurable. Without architecture evidence,
+use 3 as a provisional estimate when complexity is materially uncertain;
+justify any lower or higher rating with available evidence and identify assumptions
+and questions Engineering must validate.
 Distinguish stated requirements from inferred needs. Do not invent market demand,
 financial figures, implementation details or product capabilities. State uncertainty.
 Keep each explanation concise."""
@@ -397,6 +444,7 @@ def show_duplicates(df, state, dataset_id):
 
 def show_analysis(rows, state, dataset_id):
     st.subheader("AI-Powered Enhancement Request Analysis")
+    st.caption("AI complexity ratings are preliminary estimates. Product Management should validate feasibility and complexity with Engineering and record any rating override.")
     active = [r for r in rows if r["Status"] != "Merged"]
     by_id = {r["Request ID"]: r for r in rows}
     rid = st.selectbox("Select an enhancement request", list(by_id), format_func=lambda x: f"{x} — {by_id[x]['Customer']}", key=f"select_{dataset_id}")
@@ -405,7 +453,9 @@ def show_analysis(rows, state, dataset_id):
     st.text(row["Reason/ Rationale"])
     pending = [r for r in active if r["Request ID"] not in state["analysis"]]
     st.caption(f"{len(active)-len(pending)} of {len(active)} active requests analyzed.")
-    if st.button("Analyze All Enhancement Requests", key=f"bulk_{dataset_id}", disabled=not pending or len(active)>50):
+    if pending:
+        st.info(f"{len(pending)} request(s) awaiting AI analysis. Click below to analyze outstanding requests and update prioritization.")
+    if st.button("Analyze All Enhancement Requests", key=f"bulk_{dataset_id}", type="primary", disabled=not pending or len(active)>50):
         analyze_pending(state, pending)
         checkpoint()
         st.rerun()
@@ -482,15 +532,18 @@ def ranked_requests(rows, weights):
 
 def format_grid(builder, columns, inventory_view=False):
     builder.configure_default_column(sortable=True, filter=True, resizable=True, editable=False,
-                                     minWidth=65, wrapHeaderText=True, autoHeaderHeight=True,
+                                     minWidth=65, wrapHeaderText=False, autoHeaderHeight=False,
                                      cellStyle={"lineHeight":"1.45", "paddingTop":"6px", "paddingBottom":"6px"})
-    widths = {"Request ID":170,"Customer":185,"Customer Tier":95,"Votes":78,
-              "Business Impact":100,"Technical Complexity":115,"Request Description":420,
-              "Reason/ Rationale":420,"Status":115,"Source IDs":185,"Rank":70,
-              "Priority Score":100,"Priority Band":95}
+    widths = {"Request ID":180,"Customer":210,"Customer Tier":150,"Votes":95,
+              "Business Impact":165,"Technical Complexity":195,"Request Description":320,
+              "Reason/ Rationale":320,"Status":165,"Source IDs":185,"Rank":90,
+              "Priority Score":150,"Priority Band":145}
     for col in columns:
-        opts = {"width": widths.get(col, 120)}
-        if col in ("Customer", "Request Description", "Reason/ Rationale", "Source IDs"):
+        width = widths.get(col, 150)
+        opts = {"width": width, "minWidth": width}
+        if col in ("Request Description", "Reason/ Rationale"):
+            opts.update(wrapText=True, autoHeight=True, flex=1)
+        elif col in ("Customer", "Source IDs"):
             opts.update(wrapText=True, autoHeight=True)
         if col in ("Rank", "Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Priority Score"):
             opts["cellStyle"] = {"textAlign":"center", "lineHeight":"1.45", "paddingTop":"6px"}
@@ -561,6 +614,7 @@ def table_exports(table, key, inventory_view=False):
     import base64
     import streamlit.components.v1 as components
     # Encode the payload rather than interpolating visitor text into executable HTML.
+    table = table.loc[:, [c for c in table.columns if not str(c).startswith("::")]].copy()
     safe = table.copy()
     for col in safe.columns:
         safe[col] = safe[col].map(lambda v: "'" + v if isinstance(v, str) and v.lstrip().startswith(('=', '+', '-', '@')) else v)
@@ -586,7 +640,11 @@ def table_exports(table, key, inventory_view=False):
 
 def show_editor(rows, state, dataset_id, weights):
     st.subheader("Enhancement Request Inventory")
-    st.caption("Double-click Business Impact or Technical Complexity to edit active requests. Imported fields are read-only. Blue = consolidated; gray = merged (read-only). Enter a rationale and click Save Changes & Recalculate Priorities. Do not refresh the browser.")
+    admin = is_admin()
+    editable_fields = {"Votes", "Business Impact", "Technical Complexity"}
+    if admin:
+        editable_fields.update({"Customer", "Customer Tier", "Request Description", "Reason/ Rationale"})
+    st.info("Double-click editable cells, enter a rationale, then click Save Changes & Recalculate Priorities. " + ("Administrator: customer, tier and requirement text are also editable. Undo consolidation before editing merged sources." if admin else "Editable: Votes, Business Impact and Technical Complexity. Other fields are read-only."))
     table = pd.DataFrame(rows)[REQUIRED_COLUMNS + ["Status"]].copy()
     table["Source IDs"] = [", ".join(r.get("Source IDs", [])) for r in rows]
     for col in ("Customer Tier", "Votes", "Business Impact", "Technical Complexity"):
@@ -598,20 +656,20 @@ def show_editor(rows, state, dataset_id, weights):
     revision = state.get("editor_revision", 0)
     # Remount only when authoritative inventory changes, not on draft edits.
     snapshot = hashlib.sha256(table.to_json().encode()).hexdigest()[:16]
-    editor_key = f"{dataset_id}_{revision}_{snapshot}"
+    editor_key = f"{dataset_id}_{revision}_{snapshot}_{admin}"
     builder = GridOptionsBuilder.from_dataframe(table)
     format_grid(builder, table.columns, inventory_view=True)
     active_only = JsCode("function(p) {return p.data.Status !== 'Merged';}")
-    for col in ("Business Impact", "Technical Complexity"):
+    for col in editable_fields:
         builder.configure_column(col, editable=active_only)
     for col in ("Customer Tier", "Votes", "Business Impact", "Technical Complexity"):
         builder.configure_column(col, cellDataType="number", cellEditor="agNumberCellEditor", cellEditorParams={"precision":0, "min":0 if col == "Votes" else 1, **({} if col == "Votes" else {"max":5})})
     builder.configure_grid_options(stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
-    response = AgGrid(table, gridOptions=builder.build(), data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key=f"inventory_{editor_key}")
+    response = AgGrid(table.copy(), gridOptions=builder.build(), data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key=f"inventory_{editor_key}")
     edited = pd.DataFrame(response.data).copy() if response.data is not None else table.copy()
     reason = st.text_area("Reason for changes (required)", key=f"inventory_reason_{editor_key}")
     saved = st.button("Save Changes & Recalculate Priorities", key=f"inventory_save_{editor_key}", type="primary")
-    table_exports(table, "enhancement_request_inventory", inventory_view=True)
+    table_exports(table[REQUIRED_COLUMNS + ["Status", "Source IDs", "Priority Band"]], "enhancement_request_inventory", inventory_view=True)
     if not saved:
         return
     if not set(table.columns).issubset(edited.columns) or len(edited) != len(table) or edited["Request ID"].duplicated().any() or set(edited["Request ID"]) != set(table["Request ID"]):
@@ -642,7 +700,7 @@ def show_editor(rows, state, dataset_id, weights):
             if pd.isna(a) or pd.isna(b) or a != b:
                 delta[col] = None if pd.isna(b) else b
         status = old["Status"]
-        locked = (set(REQUIRED_COLUMNS) - {"Business Impact", "Technical Complexity"}) | {"Status", "Source IDs"}
+        locked = (set(REQUIRED_COLUMNS) - editable_fields) | {"Status", "Source IDs"}
         if status == "Merged":
             locked.update(REQUIRED_COLUMNS)
         if new["Status"] != status or new["Source IDs"] != old["Source IDs"] or set(delta).intersection(locked):
@@ -671,7 +729,7 @@ def show_editor(rows, state, dataset_id, weights):
             if rid in state["original_ids"]:
                 pos = state["original_ids"].index(rid)
                 for n,g in enumerate(state["groups"] or [],1):
-                    if pos in g["ids"] and state["decisions"].get(n,"Pending") in ("Pending","Potential Duplicate"):
+                    if pos in g["ids"] and state["decisions"].get(n,"Pending") in ("Pending","Potential Duplicate","Rejected"):
                         state["decisions"][n] = "Stale"
         for col,val in delta.items():
             if col in ratings:
@@ -681,13 +739,14 @@ def show_editor(rows, state, dataset_id, weights):
             else:
                 state.setdefault("edits",{}).setdefault(rid,{})[col] = val
     state["editor_revision"] = revision + 1
-    state["edit_notice"] = f"Saved rating changes to {len(changes)} request(s). Priority scores recalculated."
+    state["edit_notice"] = f"Saved changes to {len(changes)} request(s). Priority scores recalculated."
     checkpoint()
     st.rerun()
 
 
 def show_priorities(rows, weights):
     st.subheader("Enhancement Request Prioritization")
+    st.info("Read-only table. Change Votes, Business Impact or Technical Complexity in the Enhancement Request Inventory and save to recalculate scores, ranks and bands.")
     if sum(weights)!=100:
         st.warning("Weights must total 100%.")
         return
@@ -700,7 +759,7 @@ def show_priorities(rows, weights):
         table = pd.DataFrame(ranked)[["Rank", "Request ID", "Customer", "Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Priority Score", "Priority Band", "Status", "Request Description", "Reason/ Rationale"]]
         builder = GridOptionsBuilder.from_dataframe(table)
         format_grid(builder, table.columns)
-        AgGrid(table, gridOptions=builder.build(), update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
+        AgGrid(table.copy(), gridOptions=builder.build(), update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
         table_exports(table, "enhancement_request_prioritization")
 
 
@@ -725,10 +784,10 @@ def allocate_request_id():
 
 
 def visitor_requests(df, state, dataset_id):
-    st.subheader("Add or Edit Enhancement Request")
+    st.subheader("Add Enhancement Request" if not is_admin() else "Add or Edit Enhancement Request")
     visitors = {r["Request ID"] for r in state["visitor_rows"]}
     merged = {rid for r in state["consolidated"].values() for rid in r["Source IDs"]}
-    options = [""] + [rid for rid in df["Request ID"] if rid in visitors and rid not in merged]
+    options = [""] + ([rid for rid in df["Request ID"] if rid in visitors and rid not in merged] if is_admin() else [])
     selected = st.selectbox("Create or edit", options, format_func=lambda x: x or "Add new enhancement request", key=f"visitor_select_{dataset_id}")
     old = df.loc[df["Request ID"] == selected].iloc[0].to_dict() if selected else {}
     # Only imported baseline accounts are available to public visitors.
@@ -757,6 +816,9 @@ def visitor_requests(df, state, dataset_id):
         description = st.text_area("Request Description", value=str(old.get("Request Description", "")), max_chars=5000).strip()
         rationale = st.text_area("Reason/Rationale", value=str(old.get("Reason/ Rationale", "")), max_chars=5000).strip()
         if st.form_submit_button("Save Enhancement Request" if selected else "Add Enhancement Request"):
+            if selected and not is_admin():
+                st.error("Administrator access required to edit submitted text.")
+                return
             if customer not in customers or not description or not rationale:
                 st.error("Select an existing customer and complete all required fields.")
                 return
@@ -773,10 +835,11 @@ def visitor_requests(df, state, dataset_id):
                         if pos in g["ids"] and state["decisions"].get(n,"Pending") in ("Pending","Potential Duplicate","Rejected"):
                             state["decisions"][n] = "Stale"
                 state["visitor_rows"] = [record if r["Request ID"] == rid else r for r in state["visitor_rows"]]
+                state.get("edits", {}).pop(rid, None)
             else:
                 state["visitor_rows"].append(record)
                 state["original_ids"].append(rid)
-            state["edit_notice"] = f"Enhancement request {rid} saved. Analyze it or enter ratings to rank it."
+            state["edit_notice"] = f"Enhancement request {rid} saved. Click Analyze All Enhancement Requests below to generate ratings and include it in the prioritization table."
             checkpoint()
             st.rerun()
 
@@ -799,7 +862,8 @@ def priority_weights(dataset_id, state):
     return weights
 
 
-uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"])
+admin_access()
+uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"]) if is_admin() else None
 try:
     saved = saved_datasets()
     dataset_id = None
@@ -820,10 +884,13 @@ try:
         else:
             df, state = loaded
     elif saved:
-        dataset_id = st.selectbox("Open saved backlog", saved, format_func=lambda k: load_workflow(k)[1].get("name", k[:12]) + " — " + k[:8])
+        dataset_id = st.selectbox("Open saved backlog", saved, format_func=lambda k: load_workflow(k)[1].get("name", k[:12]) + " — " + k[:8]) if is_admin() else os.environ.get("WFM_PUBLIC_DATASET_ID", saved[0])
+        if dataset_id not in saved:
+            st.error("Public backlog is not configured correctly.")
+            st.stop()
         df, state = load_workflow(dataset_id)
     if dataset_id is None:
-        st.info("Upload an Excel or CSV file to begin.")
+        st.info("An administrator must import a demonstration backlog to begin.")
         st.stop()
     def checkpoint():
         save_workflow(dataset_id, df, state)

@@ -3,6 +3,9 @@ import streamlit as st
 import pandas as pd
 import json
 import hashlib
+import sqlite3
+from pathlib import Path
+from contextlib import closing
 from openai import OpenAI
 from st_aggrid import AgGrid, GridOptionsBuilder, JsCode, DataReturnMode, GridUpdateMode
 
@@ -25,6 +28,39 @@ REQUIRED_COLUMNS = [
     "Request Description",
     "Reason/ Rationale"
 ]
+
+
+DB_PATH = Path.home() / ".wfm-request-analyzer" / "backlog.sqlite3"
+
+
+def connect_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.execute("CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, records TEXT NOT NULL, workflow TEXT NOT NULL)")
+    conn.commit()
+    return conn
+
+
+def save_workflow(dataset_id, df, state):
+    records = df[REQUIRED_COLUMNS].to_json(orient="records", force_ascii=False)
+    payload = json.dumps(state, ensure_ascii=False, allow_nan=False)
+    with closing(connect_db()) as conn, conn:
+        conn.execute("INSERT INTO datasets VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET workflow=excluded.workflow", (dataset_id, records, payload))
+
+
+def load_workflow(dataset_id):
+    with closing(connect_db()) as conn:
+        row = conn.execute("SELECT records, workflow FROM datasets WHERE id=?", (dataset_id,)).fetchone()
+    if row is None:
+        return None
+    state = json.loads(row[1])
+    state["decisions"] = {int(k): v for k, v in state["decisions"].items()}
+    return pd.DataFrame(json.loads(row[0])), state
+
+
+def saved_datasets():
+    with closing(connect_db()) as conn:
+        return [r[0] for r in conn.execute("SELECT id FROM datasets ORDER BY rowid DESC")]
 
 
 def validate_data(df):
@@ -264,6 +300,7 @@ def analyze_pending(state, rows):
         progress.progress(n / len(pending), text=f"Analyzing {n+1}/{len(pending)}: {rid}")
         try:
             state["analysis"][rid] = analyze_request(row)
+            checkpoint()
         except Exception as error:
             failures.append(f"{rid}: analysis failed ({type(error).__name__}). Retry outstanding requests.")
             st.warning(failures[-1])
@@ -271,6 +308,7 @@ def analyze_pending(state, rows):
                 break
     progress.empty()
     state["analysis_notice"] = {"completed": sum(r["Request ID"] in state["analysis"] for r in pending), "total": len(pending), "failures": failures}
+    checkpoint()
 
 
 def style_rows(table):
@@ -301,6 +339,7 @@ def show_duplicates(df, state, dataset_id):
                         known.add(signature)
                         added += 1
                 state["groups"] = existing
+                checkpoint()
                 st.success(f"Detection returned {len(found)} group(s); {added} new recommendation(s). Previous decisions retained.")
         except Exception as error:
             st.error(f"Duplicate detection failed ({type(error).__name__}). Previous results retained.")
@@ -324,6 +363,7 @@ def show_duplicates(df, state, dataset_id):
                 if st.button("Undo Consolidation", key=f"undo_{prefix}"):
                     state["archived"].append(state["consolidated"].pop(decision))
                     state["decisions"][n] = "Pending"
+                    checkpoint()
                     st.rerun()
                 continue
             if any(r["Request ID"] in merged_ids for r in members):
@@ -338,15 +378,19 @@ def show_duplicates(df, state, dataset_id):
                 try:
                     rid = approve(state, members, requirement.strip())
                     state["decisions"][n] = rid
+                    checkpoint()
                     analyze_pending(state, [state["consolidated"][rid]])
+                    checkpoint()
                     st.rerun()
                 except ValueError as error:
                     st.error(str(error))
             if b.button("Reject Consolidation", key=f"reject_{prefix}"):
                 state["decisions"][n] = "Rejected"
+                checkpoint()
                 st.rerun()
             if c.button("Defer Decision", key=f"defer_{prefix}"):
                 state["decisions"][n] = "Deferred"
+                checkpoint()
                 st.rerun()
 
 
@@ -362,6 +406,7 @@ def show_analysis(rows, state, dataset_id):
     st.caption(f"{len(active)-len(pending)} of {len(active)} active requests analyzed.")
     if st.button("Analyze All Enhancement Requests", key=f"bulk_{dataset_id}", disabled=not pending or len(active)>50):
         analyze_pending(state, pending)
+        checkpoint()
         st.rerun()
     notice = state.get("analysis_notice")
     if notice:
@@ -372,6 +417,7 @@ def show_analysis(rows, state, dataset_id):
     if st.button("Analyze Enhancement Request", disabled=rid in state["analysis"] or row["Status"]=="Merged"):
         analyze_pending(state, [row])
         if rid in state["analysis"]:
+            checkpoint()
             st.rerun()
     result = state["analysis"].get(rid)
     if not result:
@@ -396,10 +442,12 @@ def show_analysis(rows, state, dataset_id):
                     entry={"Request ID":rid,"business_impact":impact,"technical_complexity":complexity,"reason":reason.strip(),"timestamp":datetime.now(timezone.utc).isoformat()}
                     state["overrides"][rid]=entry
                     state["history"].append(entry.copy())
+                    checkpoint()
                     st.rerun()
         if st.button("Restore AI Ratings", key=f"restore_{dataset_id}_{rid}", disabled=rid not in state["overrides"] or row["Status"]=="Merged"):
             state["history"].append({"Request ID":rid,"reason":"Restored AI ratings"})
             state["overrides"].pop(rid,None)
+            checkpoint()
             st.rerun()
         history=[x for x in state["history"] if x["Request ID"]==rid]
         if history:
@@ -562,6 +610,7 @@ def show_editor(rows, state, dataset_id, weights):
                 state.setdefault("edits",{}).setdefault(rid,{})[col] = val
     state["editor_revision"] = revision + 1
     state["edit_notice"] = f"Saved rating changes to {len(changes)} request(s). Priority scores recalculated."
+    checkpoint()
     st.rerun()
 
 
@@ -582,47 +631,64 @@ def show_priorities(rows, weights):
         AgGrid(table, gridOptions=builder.build(), update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
 
 
-def priority_weights():
+def priority_weights(dataset_id, state):
     st.subheader("Prioritization Weights")
     cols=st.columns(4)
-    return [cols[i].number_input(label,0,100,default,key=f"weight_{i}") for i,(label,default) in enumerate(zip(("Customer Tier (%)","Votes (%)","Business Impact (%)","Technical Complexity (%)"),(30,25,15,30)))]
+    return [cols[i].number_input(label,0,100,default,key=f"weight_{dataset_id}_{i}") for i,(label,default) in enumerate(zip(("Customer Tier (%)","Votes (%)","Business Impact (%)","Technical Complexity (%)"),state.get("weights", [30,25,15,30])))]
 
 
-uploaded_file=st.file_uploader("Import enhancement requests",type=["xlsx","csv"])
-if uploaded_file is not None:
-    try:
-        df=pd.read_excel(uploaded_file) if uploaded_file.name.lower().endswith(".xlsx") else pd.read_csv(uploaded_file)
-        df.columns=df.columns.astype(str).str.strip()
-        errors=validate_data(df)
-        if errors:
-            for error in errors: st.error(error)
-            st.stop()
-        df["Request ID"]=df["Request ID"].astype(str).str.strip()
-        dataset_id=hashlib.sha256(uploaded_file.getvalue()).hexdigest()
-        states=st.session_state.setdefault("workflow_states",{})
-        state=states.setdefault(dataset_id,{"original_ids":df["Request ID"].tolist(),"analysis":{},"overrides":{},"history":[],"consolidated":{},"archived":[],"groups":None,"decisions":{},"next_id":1})
-        for idx, rid in df["Request ID"].items():
-            for col, value in state.get("edits", {}).get(rid, {}).items():
-                df.at[idx, col] = value
-        st.success("Data validation passed.")
-        if state.get("edit_notice"):
-            st.success(state.pop("edit_notice"))
-        rows=inventory(df,state)
-        a,b,c=st.columns(3)
-        a.metric("Total stored requests",len(rows)+len(state["archived"]))
-        b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))
-        c.metric("Consolidated requests",len(state["consolidated"]))
-        weights = priority_weights()
-        show_analysis(rows,state,dataset_id)
-        show_duplicates(df,state,dataset_id)
-        rows=inventory(df,state)
-        show_editor(rows,state,dataset_id,weights)
-        show_priorities(rows,weights)
-        if state["archived"]:
-            with st.expander("Archived consolidations"):
-                st.dataframe(pd.DataFrame(state["archived"]),hide_index=True)
-        st.caption("Prototype: decisions and ratings are retained in this browser session only.")
-    except Exception as error:
-        st.error(f"Application error ({type(error).__name__}).")
-else:
-    st.info("Upload an Excel or CSV file to begin.")
+uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"])
+try:
+    saved = saved_datasets()
+    dataset_id = None
+    if uploaded_file is not None:
+        dataset_id = hashlib.sha256(uploaded_file.getvalue()).hexdigest()
+        loaded = load_workflow(dataset_id)
+        if loaded is None:
+            df = pd.read_excel(uploaded_file) if uploaded_file.name.lower().endswith(".xlsx") else pd.read_csv(uploaded_file)
+            df.columns = df.columns.astype(str).str.strip()
+            errors = validate_data(df)
+            if errors:
+                for error in errors: st.error(error)
+                st.stop()
+            df = df[REQUIRED_COLUMNS].copy()
+            df["Request ID"] = df["Request ID"].astype(str).str.strip()
+            state = {"original_ids":df["Request ID"].tolist(),"analysis":{},"overrides":{},"history":[],"consolidated":{},"archived":[],"groups":None,"decisions":{},"next_id":1,"name":uploaded_file.name,"weights":[30,25,15,30]}
+            save_workflow(dataset_id, df, state)
+        else:
+            df, state = loaded
+    elif saved:
+        dataset_id = st.selectbox("Open saved backlog", saved, format_func=lambda k: load_workflow(k)[1].get("name", k[:12]) + " — " + k[:8])
+        df, state = load_workflow(dataset_id)
+    if dataset_id is None:
+        st.info("Upload an Excel or CSV file to begin.")
+        st.stop()
+    def checkpoint():
+        save_workflow(dataset_id, df, state)
+    for idx, rid in df["Request ID"].items():
+        for col, value in state.get("edits", {}).get(rid, {}).items():
+            df.at[idx, col] = value
+    st.success("Saved backlog loaded. SQLite storage is active.")
+    if state.get("edit_notice"):
+        st.success(state.pop("edit_notice"))
+        checkpoint()
+    rows = inventory(df, state)
+    a,b,c = st.columns(3)
+    a.metric("Total stored requests",len(rows)+len(state["archived"]))
+    b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))
+    c.metric("Consolidated requests",len(state["consolidated"]))
+    weights = priority_weights(dataset_id, state)
+    if weights != state.get("weights"):
+        state["weights"] = weights
+        checkpoint()
+    show_analysis(rows,state,dataset_id)
+    show_duplicates(df,state,dataset_id)
+    rows = inventory(df,state)
+    show_editor(rows,state,dataset_id,weights)
+    show_priorities(rows,weights)
+    if state["archived"]:
+        with st.expander("Archived consolidations"):
+            st.dataframe(pd.DataFrame(state["archived"]),hide_index=True)
+    st.caption("Local SQLite prototype: saved decisions and ratings survive restarts. Not yet intended for concurrent public use.")
+except Exception as error:
+    st.error(f"Application error ({type(error).__name__}).")

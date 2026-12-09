@@ -85,8 +85,139 @@ def connect_db():
     conn.execute("CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, records TEXT NOT NULL, workflow TEXT NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, dataset_id TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, request_id TEXT, field TEXT, previous TEXT, current TEXT, reason TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, dataset_id TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL, category TEXT NOT NULL, comments TEXT NOT NULL, reply_email TEXT NOT NULL, email_status TEXT NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS analytics_sessions (id TEXT PRIMARY KEY, role TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, ip TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS analytics_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, timestamp TEXT NOT NULL, event TEXT NOT NULL, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cached_tokens INTEGER DEFAULT 0, model TEXT)")
+    for column in ("country", "city", "network"):
+        if column not in {row[1] for row in conn.execute("PRAGMA table_info(analytics_sessions)")}:
+            try:
+                conn.execute(f"ALTER TABLE analytics_sessions ADD COLUMN {column} TEXT")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
     conn.commit()
     return conn
+
+
+def analytics_session():
+    role = "Administrator" if is_admin() else "Visitor"
+    sid = st.session_state.setdefault("analytics_" + role, uuid.uuid4().hex[:12])
+    now = datetime.now(timezone.utc).isoformat()
+    ip = None
+    try:
+        import ipaddress
+        candidate = st.context.ip_address
+        if candidate:
+            ip = str(ipaddress.ip_address(candidate))
+    except (AttributeError, ValueError, TypeError):
+        pass
+    with closing(connect_db()) as conn, conn:
+        conn.execute("INSERT INTO analytics_sessions (id,role,first_seen,last_seen,ip) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen", (sid,role,now,now,ip))
+        conn.execute("UPDATE analytics_sessions SET ip=NULL, city=NULL, network=NULL WHERE last_seen < ?", ((datetime.now(timezone.utc)-timedelta(days=30)).isoformat(),))
+    return sid
+
+
+def analytics_event(event, response=None):
+    try:
+        sid = analytics_session()
+        usage = getattr(response, "usage", None)
+        cached = getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", 0) or 0
+        with closing(connect_db()) as conn, conn:
+            conn.execute("INSERT INTO analytics_events (session_id,timestamp,event,input_tokens,output_tokens,cached_tokens,model) VALUES (?,?,?,?,?,?,?)", (sid,datetime.now(timezone.utc).isoformat(),event,getattr(usage,"input_tokens",0) or 0,getattr(usage,"output_tokens",0) or 0,cached,getattr(response,"model",None)))
+    except Exception:
+        # Telemetry must not prevent the primary workflow from succeeding.
+        pass
+
+
+def show_visitor_analytics():
+    st.subheader("Visitor Analytics")
+    st.caption("Usage since analytics was enabled. Sessions are not unique individuals. Duration measures time between recorded interactions, not continuous attention.")
+    with closing(connect_db()) as conn:
+        sessions = pd.read_sql_query("SELECT * FROM analytics_sessions",conn)
+        events = pd.read_sql_query("SELECT * FROM analytics_events",conn)
+    visitors = sessions[sessions.role == "Visitor"].copy()
+    public = events[events.session_id.isin(visitors.id)]
+    duration = (pd.to_datetime(visitors.last_seen,utc=True)-pd.to_datetime(visitors.first_seen,utc=True)).dt.total_seconds()
+    api = public[public.event.isin(["AI analysis", "Duplicate detection"])]
+    def duration_label(seconds):
+        seconds = max(0, int(seconds))
+        minutes, seconds = divmod(seconds, 60)
+        return f"{minutes}m {seconds:02d}s"
+    st.markdown("<style>[data-testid='stMetricLabel'] p {font-size: 1.1rem; font-weight: 600;} [data-testid='stMetricValue'] {font-size: 2.1rem;}</style>", unsafe_allow_html=True)
+    countries = visitors.country.dropna().astype(str).str.strip()
+    countries = countries[countries.ne("")]
+    for col,(label,value) in zip(st.columns(4),[("Visitor Sessions",len(visitors)),("Countries Represented",countries.nunique() if len(countries) else "Unavailable"),("Average Visit Duration",duration_label(duration.mean()) if len(duration) else "0m 00s"),("API Responses",len(api))]):
+        col.metric(label,value)
+    st.subheader("Geographic Representation")
+    counts = countries.value_counts()
+    if not is_admin():
+        counts = counts[counts >= 3]
+    if counts.empty:
+        st.info("Geographic information is not yet available for display.")
+    else:
+        st.dataframe(counts.rename_axis("Country").reset_index(name="Visitor Sessions"),hide_index=True)
+    show_session_details(sessions, events)
+    if is_admin():
+        show_private_analytics(sessions, events)
+    st.subheader("API Consumption")
+    for col,(label,value) in zip(st.columns(3),[("Input Tokens",int(api.input_tokens.sum())),("Output Tokens",int(api.output_tokens.sum())),("Total Tokens",int(api.input_tokens.sum()+api.output_tokens.sum()))]):
+        col.metric(label,f"{value:,}")
+    st.subheader("Application Engagement")
+    import altair as alt
+    names = ["AI analysis","Duplicate detection","Request submitted","Request modified","Consolidation approved","Excel export requested","Feedback submitted"]
+    chart_data = public.event.value_counts().reindex(names,fill_value=0).rename_axis("Activity").reset_index(name="Events")
+    chart = alt.Chart(chart_data).mark_bar(color="#5485B5").encode(
+        x=alt.X("Activity:N",sort=names,axis=alt.Axis(labelAngle=-45,labelFontSize=18,labelFontWeight="bold",labelLimit=0,title=None)),
+        y=alt.Y("Events:Q",axis=alt.Axis(tickMinStep=1,format="d",labelFontSize=16,labelFontWeight="bold"),scale=alt.Scale(domainMin=0,domainMax=max(1,int(chart_data.Events.max())))),
+        tooltip=["Activity:N","Events:Q"]
+    ).properties(height=340)
+    st.altair_chart(chart,use_container_width=True)
+
+
+def show_session_details(sessions, events):
+    admin = is_admin()
+    st.subheader("Visitor Session Details")
+    st.caption("Session activity, approximate locations and network organizations are visible publicly. IP addresses are administrator-only. Proxy addresses may not identify the visitor.")
+    detail = sessions.copy()
+    detail = detail[["country","city","ip","network","id","role","first_seen","last_seen"]]
+    detail["Visit Duration"] = (pd.to_datetime(detail.last_seen,utc=True)-pd.to_datetime(detail.first_seen,utc=True)).dt.total_seconds().clip(lower=0).map(lambda v: f"{int(v)//60}m {int(v)%60:02d}s")
+    for field in ("first_seen","last_seen"):
+        detail[field] = display_pacific_timestamps(detail[[field]].rename(columns={field:"Date and Time (UTC)"})).iloc[:,0]
+    totals = events.groupby("session_id")[["input_tokens","output_tokens","cached_tokens"]].sum()
+    detail = detail.join(totals,on="id")
+    for field in ("input_tokens","output_tokens","cached_tokens"):
+        detail[field] = detail[field].fillna(0).astype(int)
+    detail = detail.fillna("")
+    for field in ("country","city","ip","network"):
+        detail[field] = detail[field].replace("", "Unavailable")
+    detail = detail.rename(columns={"country":"Country","city":"City","ip":"IP Address","network":"Network Organization","id":"Session","role":"Role","first_seen":"First Visit (PT)","last_seen":"Last Activity (PT)","input_tokens":"Input Tokens","output_tokens":"Output Tokens","cached_tokens":"Cached Tokens"})
+    if not admin:
+        detail = detail.drop(columns="IP Address")
+    st.dataframe(detail,hide_index=True,column_config={name:st.column_config.NumberColumn(name,format="%,d") for name in ("Input Tokens","Output Tokens","Cached Tokens")})
+    if admin:
+        st.download_button("Export private session analytics",detail.to_csv(index=False).encode(),"visitor_analytics.csv","text/csv")
+
+
+def show_private_analytics(sessions, events):
+    if not is_admin():
+        return
+    st.subheader("Estimated API Expenditure")
+    st.caption("Configure model-specific USD rates per million tokens in WFM_API_RATES_JSON. Unpriced usage is excluded, not treated as free.")
+    try:
+        rates = json.loads(os.environ.get("WFM_API_RATES_JSON","{}"))
+        priced = []
+        for row in events.itertuples():
+            if row.event not in ("AI analysis","Duplicate detection"):
+                continue
+            rate = rates.get(row.model)
+            if rate:
+                cost = ((row.input_tokens-row.cached_tokens)*float(rate["input"])+row.cached_tokens*float(rate["cached"])+row.output_tokens*float(rate["output"]))/1e6
+                priced.append((row.session_id,cost))
+        st.metric("Estimated priced usage",f"${sum(c for _,c in priced):.4f}" if priced else "Not configured")
+        st.caption(f"Priced responses: {len(priced)} of {int(events.event.isin(['AI analysis','Duplicate detection']).sum())}. Estimates are not billing records.")
+        if priced:
+            st.dataframe(pd.DataFrame(priced,columns=["Session","Estimated USD"]).groupby("Session",as_index=False).sum(),hide_index=True)
+    except (ValueError,TypeError,KeyError):
+        st.warning("API pricing configuration is invalid.")
 
 
 def send_feedback_email(feedback_id, category, comments, reply_email, actor):
@@ -153,6 +284,7 @@ def show_feedback(dataset_id):
             status = "Delivery failed"
         with closing(connect_db()) as conn, conn:
             conn.execute("UPDATE feedback SET email_status=? WHERE id=?", (status,feedback_id))
+        analytics_event("Feedback submitted")
         st.success(f"Thank you. Your feedback has been saved (reference #{feedback_id}).")
         if is_admin() and os.environ.get("WFM_FEEDBACK_SMTP_PASSWORD"):
             st.caption(f"Email notification: {status}")
@@ -240,6 +372,19 @@ def save_workflow(dataset_id, df, state):
         conn.execute("BEGIN IMMEDIATE")
         prior = conn.execute("SELECT records, workflow FROM datasets WHERE id=?", (dataset_id,)).fetchone()
         if prior:
+            old_state, new_state = json.loads(prior[1]), json.loads(payload)
+            # Record engagement in the same transaction as the saved change.
+            sid = st.session_state.get("analytics_" + ("Administrator" if is_admin() else "Visitor"))
+            if sid:
+                actions = []
+                if len(new_state.get("visitor_rows", [])) > len(old_state.get("visitor_rows", [])):
+                    actions.append("Request submitted")
+                if any(old_state.get(k) != new_state.get(k) for k in ("edits", "overrides")):
+                    actions.append("Request modified")
+                if len(new_state.get("consolidated", {})) > len(old_state.get("consolidated", {})):
+                    actions.append("Consolidation approved")
+                for action in actions:
+                    conn.execute("INSERT INTO analytics_events (session_id,timestamp,event) VALUES (?,?,?)",(sid,datetime.now(timezone.utc).isoformat(),action))
             audit_changes(conn,dataset_id,prior[0],json.loads(prior[1]),json.loads(payload))
         else:
             audit_event(conn,dataset_id,"Dataset imported")
@@ -449,6 +594,7 @@ Keep each explanation concise."""
         max_output_tokens=2000,
         store=False,
     )
+    analytics_event("AI analysis", response)
     result = json.loads(response.output_text)
     if not isinstance(result, dict):
         raise ValueError("AI output was not a JSON object.")
@@ -494,6 +640,7 @@ Similar topics alone are not duplicates. Do not infer equivalence from reference
 Use only supplied integer IDs, each in at most one group, at least two per group.
 Return an empty groups list if none. Confidence is qualitative, not a calibrated probability.""",
         input=payload)
+    analytics_event("Duplicate detection", response)
     result = json.loads(response.output_text)
     groups = result["groups"]
     if not isinstance(groups, list):
@@ -848,7 +995,7 @@ def table_exports(table, key, inventory_view=False):
         };
         </script>""", height=95)
     with b:
-        st.download_button('Export to Excel', data=excel_export(table, 'Inventory' if inventory_view else 'Prioritization', inventory_view), file_name=f'{key}.xlsx', mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', key=f'export_{key}', on_click='ignore')
+        st.download_button('Export to Excel', data=excel_export(table, 'Inventory' if inventory_view else 'Prioritization', inventory_view), file_name=f'{key}.xlsx', mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', key=f'export_{key}', on_click=lambda: analytics_event('Excel export requested'))
     st.caption('Exports include all saved rows in this table, regardless of grid filters or unsaved edits.')
 
 
@@ -1089,12 +1236,14 @@ def priority_weights(dataset_id, state):
 
 
 admin_access()
-pages = ["Overview", "Duplicate Enhancement Request Handling", "Request Revision History", "Provide Application Feedback"]
+analytics_session()
+pages = ["Overview", "Duplicate Enhancement Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
 if is_admin():
     pages.append("Feedback Management")
 if st.session_state.get("navigation") not in pages:
     st.session_state["navigation"] = "Overview"
 st.markdown("### Application Navigation")
+st.caption("Usage analytics include publicly visible session activity, approximate locations and network organizations. IP addresses are restricted to administrators.")
 st.markdown("<style>[class*=st-key-nav_] button {background: white !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
 nav_cols = st.columns(len(pages))
 for col, destination in zip(nav_cols, pages):
@@ -1142,7 +1291,8 @@ try:
     for idx, rid in df["Request ID"].items():
         for col, value in state.get("edits", {}).get(rid, {}).items():
             df.at[idx, col] = value
-    st.success("Saved backlog loaded. SQLite storage is active.")
+    if is_admin():
+        st.sidebar.caption("Saved backlog loaded. SQLite storage is active.")
     if state.get("edit_notice"):
         st.success(state.pop("edit_notice"))
         checkpoint()
@@ -1193,10 +1343,13 @@ try:
                 st.info("No consolidation history yet.")
     elif page == "Request Revision History":
         show_audit(dataset_id)
+    elif page == "Visitor Analytics":
+        show_visitor_analytics()
     elif page == "Provide Application Feedback":
         show_feedback(dataset_id)
     elif page == "Feedback Management" and is_admin():
         show_feedback_management()
-    st.caption("Local SQLite prototype: saved decisions and ratings survive restarts. Not yet intended for concurrent public use.")
+    if is_admin():
+        st.sidebar.caption("Local SQLite storage; concurrent public use requires deployment safeguards.")
 except Exception as error:
     st.error(f"Application error ({type(error).__name__}).")

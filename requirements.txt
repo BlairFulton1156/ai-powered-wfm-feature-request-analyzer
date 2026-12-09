@@ -1,0 +1,7 @@
+streamlit==1.68.0
+streamlit-aggrid==1.2.1.post2
+pandas
+openpyxl
+openai
+altair
+tzdata

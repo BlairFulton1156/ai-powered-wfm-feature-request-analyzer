@@ -7,6 +7,13 @@ import sqlite3
 import os
 import hmac
 import time
+import uuid
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import smtplib
+import ssl
+import re
+from email.message import EmailMessage
 from pathlib import Path
 from contextlib import closing
 from openai import OpenAI
@@ -76,14 +83,166 @@ def connect_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.execute("CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, records TEXT NOT NULL, workflow TEXT NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, dataset_id TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, request_id TEXT, field TEXT, previous TEXT, current TEXT, reason TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, dataset_id TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL, category TEXT NOT NULL, comments TEXT NOT NULL, reply_email TEXT NOT NULL, email_status TEXT NOT NULL)")
     conn.commit()
     return conn
+
+
+def send_feedback_email(feedback_id, category, comments, reply_email, actor):
+    sender = os.environ.get("WFM_FEEDBACK_SMTP_USER", "bfulton154@gmail.com")
+    password = os.environ.get("WFM_FEEDBACK_SMTP_PASSWORD", "")
+    if not password:
+        return "Not configured"
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = "bfulton154@gmail.com"
+    msg["Subject"] = f"WFM Analyzer feedback #{feedback_id}: {category}"
+    if reply_email:
+        msg["Reply-To"] = reply_email
+    msg.set_content(f"Feedback ID: {feedback_id}\nCategory: {category}\nVisitor: {actor}\nReply email: {reply_email or 'Not supplied'}\n\n{comments}")
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=10, context=ssl.create_default_context()) as smtp:
+            smtp.login(sender, password)
+            smtp.send_message(msg)
+        return "Sent"
+    except (OSError, smtplib.SMTPException, ValueError):
+        return "Delivery failed"
+
+
+def display_pacific_timestamps(table):
+    column = "Date and Time (UTC)"
+    if column not in table:
+        return table
+    try:
+        zone = ZoneInfo("America/Los_Angeles")
+    except ZoneInfoNotFoundError:
+        st.warning("Pacific time zone data unavailable. Install tzdata to enable Pacific Time display.")
+        return table
+    table = table.copy()
+    table[column] = pd.to_datetime(table[column], utc=True, errors="coerce").dt.tz_convert(zone).dt.strftime("%b %d, %Y, %I:%M:%S %p %Z")
+    return table.rename(columns={column: "Date and Time (PT)"})
+
+
+def show_feedback(dataset_id):
+    with st.container():
+        st.subheader("Provide Application Feedback")
+        st.caption("Help improve this application. Feedback is private to the administrator. Please do not include confidential information. Email is optional and used to respond to your feedback.")
+        with st.form("feedback_form", clear_on_submit=True):
+            category = st.selectbox("Feedback Category", ["General Feedback", "Defect / Technical Issue", "Enhancement Suggestion", "AI Analysis Accuracy", "Usability / User Experience"])
+            comments = st.text_area("Comments", max_chars=5000, height=140)
+            reply_email = st.text_input("Email Address (Optional)", max_chars=254)
+            submitted = st.form_submit_button("Submit Feedback")
+        if not submitted:
+            return
+        comments, reply_email = comments.strip(), reply_email.strip()
+        if not comments:
+            st.error("Please enter your comments.")
+            return
+        if reply_email and not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", reply_email):
+            st.error("Please enter a valid email address or leave it blank.")
+            return
+        actor = "Master Administrator" if is_admin() else "Visitor " + st.session_state.setdefault("audit_session", uuid.uuid4().hex[:12])
+        now = datetime.now(timezone.utc).isoformat()
+        with closing(connect_db()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            feedback_id = conn.execute("INSERT INTO feedback (dataset_id,timestamp,actor,category,comments,reply_email,email_status) VALUES (?,?,?,?,?,?,?)", (dataset_id,now,actor,category,comments,reply_email,"Pending")).lastrowid
+        try:
+            status = send_feedback_email(feedback_id, category, comments, reply_email, actor)
+        except Exception:
+            status = "Delivery failed"
+        with closing(connect_db()) as conn, conn:
+            conn.execute("UPDATE feedback SET email_status=? WHERE id=?", (status,feedback_id))
+        st.success(f"Thank you. Your feedback has been saved (reference #{feedback_id}).")
+        if is_admin() and os.environ.get("WFM_FEEDBACK_SMTP_PASSWORD"):
+            st.caption(f"Email notification: {status}")
+
+
+def show_feedback_management():
+    if not is_admin():
+        st.error("Administrator access required.")
+        return
+    st.subheader("Feedback Management")
+    st.caption("Private feedback across all backlogs. Timestamps are displayed in Pacific Time when time zone data is available. Feedback survives baseline restoration.")
+    with closing(connect_db()) as conn:
+        table = pd.read_sql_query("SELECT id AS Reference, timestamp AS 'Date and Time (UTC)', actor AS Visitor, category AS Category, comments AS Comments, reply_email AS 'Reply Email', email_status AS 'Email Status' FROM feedback ORDER BY id DESC LIMIT 1000", conn)
+    table = display_pacific_timestamps(table)
+    if not os.environ.get("WFM_FEEDBACK_SMTP_PASSWORD"):
+        table = table.drop(columns=["Email Status"])
+    if table.empty:
+        st.info("No feedback submitted yet.")
+    else:
+        st.dataframe(table, hide_index=True, use_container_width=True)
+
+
+
+def audit_event(conn, dataset_id, action, rid="", field="", before=None, after=None, reason=""):
+    actor = "Master Administrator" if is_admin() else "Visitor " + st.session_state.setdefault("audit_session", uuid.uuid4().hex[:12])
+    def encode(value):
+        return "" if value is None else json.dumps(value, ensure_ascii=False, default=str)
+    conn.execute("INSERT INTO audit_events (dataset_id,timestamp,actor,action,request_id,field,previous,current,reason) VALUES (?,?,?,?,?,?,?,?,?)",
+                 (dataset_id, datetime.now(timezone.utc).isoformat(), actor, action, rid, field, encode(before), encode(after), reason))
+
+
+def audit_snapshot(records, state):
+    frame = pd.DataFrame(json.loads(records) + state.get("visitor_rows", []))
+    for i, rid in frame["Request ID"].items():
+        for col, value in state.get("edits", {}).get(rid, {}).items():
+            frame.at[i, col] = value
+    state = dict(state)
+    state["decisions"] = {int(k):v for k,v in state["decisions"].items()}
+    return {r["Request ID"]:r for r in json.loads(pd.DataFrame(inventory(frame,state)).to_json(orient="records"))}
+
+
+def audit_changes(conn, dataset_id, records, old, new):
+    before, after = audit_snapshot(records, old), audit_snapshot(records, new)
+    reasons = {h.get("Request ID"):h.get("reason", "") for h in new.get("history", [])[len(old.get("history", [])):]}
+    for rid in sorted(before.keys() | after.keys()):
+        if rid not in before or rid not in after:
+            audit_event(conn,dataset_id,"Request added" if rid in after else "Request removed",rid,before=before.get(rid),after=after.get(rid))
+            continue
+        for field in REQUIRED_COLUMNS[1:] + ["Status", "Source IDs"]:
+            a,b = before[rid].get(field),after[rid].get(field)
+            if a != b:
+                audit_event(conn,dataset_id,"Field changed",rid,field,a,b,reasons.get(rid,""))
+    for field in ("weights", "decisions"):
+        a,b=old.get(field),new.get(field)
+        if a != b:
+            audit_event(conn,dataset_id,"Weights changed" if field=="weights" else "Duplicate decisions changed",field=field,before=a,after=b)
+    if old.get("groups") != new.get("groups"):
+        audit_event(conn,dataset_id,"Duplicate recommendations updated",before=len(old.get("groups") or []),after=len(new.get("groups") or []))
+    for rid in sorted(set(old.get("analysis",{})) | set(new.get("analysis",{}))):
+        if old.get("analysis",{}).get(rid) != new.get("analysis",{}).get(rid):
+            audit_event(conn,dataset_id,"AI analysis updated",rid)
+    for rid in sorted(set(old.get("overrides",{})) | set(new.get("overrides",{}))):
+        a,b=old.get("overrides",{}).get(rid),new.get("overrides",{}).get(rid)
+        if a != b:
+            audit_event(conn,dataset_id,"Rating override changed",rid,before=a,after=b,reason=reasons.get(rid,""))
+
+
+def show_audit(dataset_id):
+    st.subheader("Request Revision History")
+    st.caption("Saved changes from this release onward. Visitor identifiers represent anonymous browser sessions, not verified individuals. Timestamps are displayed in Pacific Time when time zone data is available. Baseline restores retain audit history.")
+    with closing(connect_db()) as conn:
+        table = pd.read_sql_query("SELECT timestamp AS 'Date and Time (UTC)', actor AS 'Modified By', action AS Action, request_id AS 'Request ID', field AS Field, previous AS 'Previous Value', current AS 'New Value', reason AS Rationale FROM audit_events WHERE dataset_id=? ORDER BY id DESC LIMIT 1000",conn,params=(dataset_id,))
+    table = display_pacific_timestamps(table)
+    if table.empty:
+        st.info("No audit events recorded yet.")
+    else:
+        st.dataframe(table,hide_index=True,use_container_width=True)
+        st.caption("Showing up to 1,000 most recent events.")
 
 
 def save_workflow(dataset_id, df, state):
     records = df[REQUIRED_COLUMNS].to_json(orient="records", force_ascii=False)
     payload = json.dumps(state, ensure_ascii=False, allow_nan=False)
     with closing(connect_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        prior = conn.execute("SELECT records, workflow FROM datasets WHERE id=?", (dataset_id,)).fetchone()
+        if prior:
+            audit_changes(conn,dataset_id,prior[0],json.loads(prior[1]),json.loads(payload))
+        else:
+            audit_event(conn,dataset_id,"Dataset imported")
         conn.execute("INSERT INTO datasets VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET workflow=excluded.workflow", (dataset_id, records, payload))
 
 
@@ -95,6 +254,57 @@ def load_workflow(dataset_id):
     state = json.loads(row[1])
     state["decisions"] = {int(k): v for k, v in state["decisions"].items()}
     return pd.DataFrame(json.loads(row[0])), state
+
+
+def demo_baseline_action(dataset_id, action):
+    if not is_admin():
+        raise PermissionError("Administrator access required.")
+    with closing(connect_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE IF NOT EXISTS demo_baselines (dataset_id TEXT PRIMARY KEY, workflow TEXT NOT NULL)")
+        records, workflow = conn.execute("SELECT records, workflow FROM datasets WHERE id=?", (dataset_id,)).fetchone()
+        if action == "capture":
+            conn.execute("INSERT INTO demo_baselines VALUES (?, ?)" , (dataset_id, workflow))
+            audit_event(conn,dataset_id,"Public baseline captured")
+            return
+        if action == "public":
+            saved = conn.execute("SELECT workflow FROM demo_baselines WHERE dataset_id=?", (dataset_id,)).fetchone()
+            if saved is None:
+                raise ValueError("Capture the public baseline first.")
+            restored = json.loads(saved[0])
+        elif action == "original":
+            restored = {"original_ids": [r["Request ID"] for r in json.loads(records)], "analysis": {}, "overrides": {}, "history": [], "consolidated": {}, "archived": [], "groups": None, "decisions": {}, "next_id": 1, "name": json.loads(workflow).get("name", "Original import"), "weights": [30,25,15,30], "visitor_rows": []}
+        else:
+            raise ValueError("Unknown baseline action.")
+        restored["editor_revision"] = max(restored.get("editor_revision",0), json.loads(workflow).get("editor_revision",0)) + 1
+        restored["edit_notice"] = "Public demo baseline restored." if action == "public" else "Original spreadsheet baseline restored."
+        conn.execute("UPDATE datasets SET workflow=? WHERE id=?", (json.dumps(restored, ensure_ascii=False, allow_nan=False), dataset_id))
+        audit_event(conn,dataset_id,"Public baseline restored" if action == "public" else "Original import restored")
+
+
+def demo_data_management(dataset_id):
+    if not is_admin():
+        return
+    with closing(connect_db()) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS demo_baselines (dataset_id TEXT PRIMARY KEY, workflow TEXT NOT NULL)")
+        captured = conn.execute("SELECT 1 FROM demo_baselines WHERE dataset_id=?", (dataset_id,)).fetchone() is not None
+    with st.sidebar.expander("Demo Data Management", expanded=True):
+        st.caption("Public baseline saved." if captured else "Capture the current saved backlog once, before resetting.")
+        st.caption("Restores replace the working backlog for this dataset. Use a local copy for interviews.")
+        options = {"public": "Restore Public Demo Baseline", "original": "Restore Original Import Baseline"} if captured else {"capture": "Capture Current Public Demo Baseline"}
+        with st.form(f"baseline_{dataset_id}_{captured}", clear_on_submit=True):
+            action = st.radio("Action", list(options), format_func=options.get)
+            confirmed = st.checkbox("I confirm this action. Restores discard subsequent backlog changes.")
+            if st.form_submit_button("Apply Baseline Action"):
+                if not confirmed:
+                    st.warning("Confirm the action first.")
+                    return
+                demo_baseline_action(dataset_id, action)
+                # Clear stale widget values, retaining authentication and dataset selection.
+                for key in list(st.session_state):
+                    if dataset_id in str(key):
+                        del st.session_state[key]
+                st.rerun()
 
 
 def saved_datasets():
@@ -367,7 +577,7 @@ def style_rows(table):
 
 
 def show_duplicates(df, state, dataset_id):
-    st.subheader("Potential Duplicate Enhancement Requests")
+    st.subheader("Potential Duplicate Enhancement Requests", anchor="outstanding-duplicate-groups")
     merged_ids = {rid for row in state["consolidated"].values() for rid in row["Source IDs"]}
     positions = [i for i, rid in enumerate(df["Request ID"]) if rid not in merged_ids]
     st.caption("Detection compares active original requests. Approved consolidations remain available for review and undo; nested consolidation is not supported.")
@@ -396,7 +606,7 @@ def show_duplicates(df, state, dataset_id):
     pending = sum(state["decisions"].get(n, "Pending") in ("Pending", "Potential Duplicate")
                   and not any(df.iloc[i]["Request ID"] in merged_ids for i in g["ids"])
                   for n, g in enumerate(state["groups"], 1))
-    st.metric("Unresolved Eligible Duplicate Groups", pending)
+    st.caption(f"{pending} unresolved eligible duplicate group(s).")
     st.caption(f"{len(state['groups'])} total recommendations retained across detection runs.")
     for n, group in enumerate(state["groups"], 1):
         members = df.iloc[group["ids"]].to_dict("records")
@@ -532,17 +742,21 @@ def ranked_requests(rows, weights):
 
 def format_grid(builder, columns, inventory_view=False):
     builder.configure_default_column(sortable=True, filter=True, resizable=True, editable=False,
-                                     minWidth=65, wrapHeaderText=False, autoHeaderHeight=False,
+                                     minWidth=65, wrapHeaderText=True, autoHeaderHeight=True,
                                      cellStyle={"lineHeight":"1.45", "paddingTop":"6px", "paddingBottom":"6px"})
-    widths = {"Request ID":180,"Customer":210,"Customer Tier":150,"Votes":95,
-              "Business Impact":165,"Technical Complexity":195,"Request Description":320,
+    widths = {"Request ID":180,"Customer":210,"Customer Tier":125,"Votes":95,
+              "Business Impact":135,"Technical Complexity":150,"Request Description":320,
               "Reason/ Rationale":320,"Status":165,"Source IDs":185,"Rank":90,
               "Priority Score":150,"Priority Band":145}
     for col in columns:
         width = widths.get(col, 150)
-        opts = {"width": width, "minWidth": width}
+        opts = {"width": width, "minWidth": width, "suppressSizeToFit": True}
+        if col == "Priority Band":
+            opts.update(hide=True, lockVisible=True)
+        if col in ("Customer Tier", "Business Impact", "Technical Complexity", "Priority Score"):
+            opts["headerName"] = col
         if col in ("Request Description", "Reason/ Rationale"):
-            opts.update(wrapText=True, autoHeight=True, flex=1)
+            opts.update(wrapText=True, autoHeight=True, flex=1, suppressSizeToFit=False)
         elif col in ("Customer", "Source IDs"):
             opts.update(wrapText=True, autoHeight=True)
         if col in ("Rank", "Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Priority Score"):
@@ -638,13 +852,21 @@ def table_exports(table, key, inventory_view=False):
     st.caption('Exports include all saved rows in this table, regardless of grid filters or unsaved edits.')
 
 
+def priority_legend(inventory_view=False):
+    legend = '<span style="background:#D9EAD3;color:#222;padding:3px 8px">High · top 20%</span> &nbsp; <span style="background:#FFF4CC;color:#222;padding:3px 8px">Medium · next 40%</span> &nbsp; <span style="background:#F2DADD;color:#222;padding:3px 8px">Low · bottom 40%</span>'
+    if inventory_view:
+        legend += ' &nbsp; <span style="background:#DCE9F8;color:#222;padding:3px 8px">Consolidated</span> &nbsp; <span style="background:#C5C7CA;color:#222;padding:3px 8px">Merged</span>'
+    st.markdown(legend, unsafe_allow_html=True)
+
+
 def show_editor(rows, state, dataset_id, weights):
     st.subheader("Enhancement Request Inventory")
+    priority_legend(True)
     admin = is_admin()
     editable_fields = {"Votes", "Business Impact", "Technical Complexity"}
     if admin:
-        editable_fields.update({"Customer", "Customer Tier", "Request Description", "Reason/ Rationale"})
-    st.info("Double-click editable cells, enter a rationale, then click Save Changes & Recalculate Priorities. " + ("Administrator: customer, tier and requirement text are also editable. Undo consolidation before editing merged sources." if admin else "Editable: Votes, Business Impact and Technical Complexity. Other fields are read-only."))
+        editable_fields.update({"Request Description", "Reason/ Rationale"})
+    st.info("Double-click editable cells, enter a rationale, then click Save Changes & Recalculate Priorities. " + ("Administrator: request description and rationale are also editable. Undo consolidation before editing merged sources." if admin else "Editable: Votes, Business Impact and Technical Complexity. Other fields are read-only."))
     table = pd.DataFrame(rows)[REQUIRED_COLUMNS + ["Status"]].copy()
     table["Source IDs"] = [", ".join(r.get("Source IDs", [])) for r in rows]
     for col in ("Customer Tier", "Votes", "Business Impact", "Technical Complexity"):
@@ -653,6 +875,8 @@ def show_editor(rows, state, dataset_id, weights):
     bands = {r["Request ID"]:r["Priority Band"] for r in ranked}
     table["Priority Band"] = table["Request ID"].map(bands).astype("string").fillna("Unranked")
     table.loc[table["Status"] == "Merged", "Priority Band"] = "Inactive"
+    inventory_columns = REQUIRED_COLUMNS[:6] + ["Status", "Source IDs"] + REQUIRED_COLUMNS[6:] + ["Priority Band"]
+    table = table[inventory_columns].copy()
     revision = state.get("editor_revision", 0)
     # Remount only when authoritative inventory changes, not on draft edits.
     snapshot = hashlib.sha256(table.to_json().encode()).hexdigest()[:16]
@@ -665,11 +889,11 @@ def show_editor(rows, state, dataset_id, weights):
     for col in ("Customer Tier", "Votes", "Business Impact", "Technical Complexity"):
         builder.configure_column(col, cellDataType="number", cellEditor="agNumberCellEditor", cellEditorParams={"precision":0, "min":0 if col == "Votes" else 1, **({} if col == "Votes" else {"max":5})})
     builder.configure_grid_options(stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
-    response = AgGrid(table.copy(), gridOptions=builder.build(), data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key=f"inventory_{editor_key}")
+    response = AgGrid(table.copy(), gridOptions=builder.build(), data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
     edited = pd.DataFrame(response.data).copy() if response.data is not None else table.copy()
     reason = st.text_area("Reason for changes (required)", key=f"inventory_reason_{editor_key}")
     saved = st.button("Save Changes & Recalculate Priorities", key=f"inventory_save_{editor_key}", type="primary")
-    table_exports(table[REQUIRED_COLUMNS + ["Status", "Source IDs", "Priority Band"]], "enhancement_request_inventory", inventory_view=True)
+    table_exports(table[inventory_columns], "enhancement_request_inventory", inventory_view=True)
     if not saved:
         return
     if not set(table.columns).issubset(edited.columns) or len(edited) != len(table) or edited["Request ID"].duplicated().any() or set(edited["Request ID"]) != set(table["Request ID"]):
@@ -746,6 +970,7 @@ def show_editor(rows, state, dataset_id, weights):
 
 def show_priorities(rows, weights):
     st.subheader("Enhancement Request Prioritization")
+    priority_legend()
     st.info("Read-only table. Change Votes, Business Impact or Technical Complexity in the Enhancement Request Inventory and save to recalculate scores, ranks and bands.")
     if sum(weights)!=100:
         st.warning("Weights must total 100%.")
@@ -759,7 +984,7 @@ def show_priorities(rows, weights):
         table = pd.DataFrame(ranked)[["Rank", "Request ID", "Customer", "Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Priority Score", "Priority Band", "Status", "Request Description", "Reason/ Rationale"]]
         builder = GridOptionsBuilder.from_dataframe(table)
         format_grid(builder, table.columns)
-        AgGrid(table.copy(), gridOptions=builder.build(), update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
+        AgGrid(table.copy(), gridOptions=builder.build(), update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
         table_exports(table, "enhancement_request_prioritization")
 
 
@@ -807,7 +1032,7 @@ def visitor_requests(df, state, dataset_id):
     old_customer = next((name for name in names if name.casefold() == str(old.get("Customer", "")).strip().casefold()), None)
     st.text_input("Request ID", value=selected or "Assigned automatically on submission", disabled=True, key=f"visitor_id_{dataset_id}_{selected}")
     customer = st.selectbox("Customer", names, index=names.index(old_customer) if old_customer else None,
-                            placeholder="Select an existing customer", key=f"visitor_customer_{dataset_id}_{selected}")
+                            placeholder="Select an existing customer", disabled=bool(selected), key=f"visitor_customer_{dataset_id}_{selected}")
     tier = customers.get(customer)
     st.text_input("Customer Tier", value=str(tier) if tier is not None else "Select a customer", disabled=True,
                   key=f"visitor_tier_{dataset_id}_{selected}_{tier}")
@@ -822,7 +1047,8 @@ def visitor_requests(df, state, dataset_id):
             if customer not in customers or not description or not rationale:
                 st.error("Select an existing customer and complete all required fields.")
                 return
-            tier = customers[customer]
+            tier = int(old["Customer Tier"]) if selected else customers[customer]
+            customer = old["Customer"] if selected else customer
             rid = selected or allocate_request_id()
             record = {"Request ID":rid,"Customer":customer,"Customer Tier":int(tier),"Votes":int(votes),"Business Impact":None,"Technical Complexity":None,"Request Description":description,"Reason/ Rationale":rationale}
             if selected:
@@ -863,6 +1089,20 @@ def priority_weights(dataset_id, state):
 
 
 admin_access()
+pages = ["Overview", "Duplicate Enhancement Request Handling", "Request Revision History", "Provide Application Feedback"]
+if is_admin():
+    pages.append("Feedback Management")
+if st.session_state.get("navigation") not in pages:
+    st.session_state["navigation"] = "Overview"
+st.markdown("### Application Navigation")
+st.markdown("<style>[class*=st-key-nav_] button {background: white !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
+nav_cols = st.columns(len(pages))
+for col, destination in zip(nav_cols, pages):
+    if col.button(destination, key=f"nav_{pages.index(destination)}", type="primary" if st.session_state["navigation"] == destination else "secondary", use_container_width=True):
+        st.session_state["navigation"] = destination
+        st.rerun()
+page = st.session_state["navigation"]
+st.divider()
 uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"]) if is_admin() else None
 try:
     saved = saved_datasets()
@@ -892,6 +1132,7 @@ try:
     if dataset_id is None:
         st.info("An administrator must import a demonstration backlog to begin.")
         st.stop()
+    demo_data_management(dataset_id)
     def checkpoint():
         save_workflow(dataset_id, df, state)
     state.setdefault("visitor_rows", [])
@@ -906,23 +1147,56 @@ try:
         st.success(state.pop("edit_notice"))
         checkpoint()
     rows = inventory(df, state)
-    a,b,c = st.columns(3)
-    a.metric("Total stored requests",len(rows)+len(state["archived"]))
-    b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))
-    c.metric("Consolidated requests",len(state["consolidated"]))
-    weights = priority_weights(dataset_id, state)
-    if weights != state.get("weights"):
-        state["weights"] = weights
-        checkpoint()
-    visitor_requests(df,state,dataset_id)
-    show_analysis(rows,state,dataset_id)
-    show_duplicates(df,state,dataset_id)
-    rows = inventory(df,state)
-    show_editor(rows,state,dataset_id,weights)
-    show_priorities(rows,weights)
-    if state["archived"]:
-        with st.expander("Archived consolidations"):
-            st.dataframe(pd.DataFrame(state["archived"]),hide_index=True)
+    if page == "Overview":
+        a,b,c = st.columns(3)
+        a.metric("Total stored requests",len(rows)+len(state["archived"]))
+        b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))
+        c.metric("Consolidated requests",len(state["consolidated"]))
+        with st.expander("Prioritization Weights", expanded=False):
+            weights = priority_weights(dataset_id, state)
+        if weights != state.get("weights"):
+            state["weights"] = weights
+            checkpoint()
+        show_priorities(rows,weights)
+        show_editor(rows,state,dataset_id,weights)
+        visitor_requests(df,state,dataset_id)
+        show_analysis(rows,state,dataset_id)
+    elif page == "Duplicate Enhancement Request Handling":
+        st.subheader("Duplicate Enhancement Request Summary")
+        consolidated = state["consolidated"]
+        merged = {rid for row in consolidated.values() for rid in row["Source IDs"]}
+        pending = sum(state["decisions"].get(n, "Pending") in ("Pending", "Potential Duplicate")
+                      and not any(df.iloc[i]["Request ID"] in merged for i in group["ids"])
+                      for n, group in enumerate(state["groups"] or [], 1))
+        metrics = [("Approved Consolidations", len(consolidated), "consolidation-history"),
+                   ("Original Requests Merged", len(merged), "merged-source-requests"),
+                   ("Consolidated Requests Created", len(consolidated), "consolidation-history"),
+                   ("Outstanding Duplicate Groups", pending, "outstanding-duplicate-groups")]
+        for col, (label, value, anchor) in zip(st.columns(4), metrics):
+            col.metric(label, value)
+            col.markdown(f"[View details ↓](#{anchor})")
+        st.caption(f"{len(merged)} original requests consolidated into {len(consolidated)} requirements; {pending} outstanding eligible duplicate group(s).")
+        show_duplicates(df,state,dataset_id)
+        st.subheader("Original Requests Merged", anchor="merged-source-requests")
+        if merged:
+            st.dataframe(df[df["Request ID"].isin(merged)][["Request ID", "Customer", "Request Description"]], hide_index=True)
+        else:
+            st.info("No merged source requests.")
+        st.subheader("Duplicate Request Consolidation History", anchor="consolidation-history")
+        with st.container():
+            if state["consolidated"]:
+                st.dataframe(pd.DataFrame(list(state["consolidated"].values())),hide_index=True)
+            if state["archived"]:
+                st.caption("Archived consolidations")
+                st.dataframe(pd.DataFrame(state["archived"]),hide_index=True)
+            if not state["consolidated"] and not state["archived"]:
+                st.info("No consolidation history yet.")
+    elif page == "Request Revision History":
+        show_audit(dataset_id)
+    elif page == "Provide Application Feedback":
+        show_feedback(dataset_id)
+    elif page == "Feedback Management" and is_admin():
+        show_feedback_management()
     st.caption("Local SQLite prototype: saved decisions and ratings survive restarts. Not yet intended for concurrent public use.")
 except Exception as error:
     st.error(f"Application error ({type(error).__name__}).")

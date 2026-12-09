@@ -1235,13 +1235,53 @@ def priority_weights(dataset_id, state):
     return weights
 
 
+
+def show_executive_dashboard(rows, state):
+    import altair as alt
+    active = [r for r in rows if r["Status"] != "Merged"]
+    ranked, _ = ranked_requests(rows, state.get("weights", [30,25,15,30]))
+    customers = {str(r["Customer"]).strip().casefold() for r in rows if r["Status"] != "Consolidated"}
+    st.header("Executive Dashboard")
+    st.caption("Live backlog decision support. AI ratings are preliminary and require Product Management and Engineering validation.")
+    for col, (label, value) in zip(st.columns(4), [("Active Enhancement Requests",len(active)), ("Customers Represented",len(customers)), ("Approved Consolidations",len(state["consolidated"])), ("High-Priority Requests",sum(r["Priority Band"]=="High" for r in ranked))]):
+        col.metric(label, value)
+    st.caption(f"{len(ranked)} of {len(active)} active requests ranked. Scores reflect current prioritization weights.")
+    st.subheader("Priority Distribution")
+    bands = ["High", "Medium", "Low", "Unranked"]
+    counts = [sum(r["Priority Band"]==b for r in ranked) for b in bands[:3]] + [len(active)-len(ranked)]
+    for col, band, count, color in zip(st.columns(4), bands, counts, ["#D9EAD3", "#FFF4CC", "#F2DADD", "#E5E7EB"]):
+        col.markdown(f'<div style="background:{color};color:#222;padding:12px;border-radius:6px;text-align:center"><b>{band}</b><br><span style="font-size:26px">{count}</span></div>', unsafe_allow_html=True)
+    st.subheader("Enhancement Requests by Functional Area")
+    areas = pd.Series([state["analysis"].get(r["Request ID"], {}).get("functional_area") or "Not analyzed" for r in active], dtype=str).value_counts().rename_axis("Functional Area").reset_index(name="Requests")
+    if not areas.empty:
+        chart = alt.Chart(areas).mark_bar(color="#5485B5").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=14,labelLimit=350), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*30))
+        st.altair_chart(chart, use_container_width=True)
+    st.subheader("Business Impact vs. Technical Complexity")
+    points = pd.DataFrame([{"Request ID":r["Request ID"], "Customer":r["Customer"], "Impact":r["Business Impact"], "Complexity":r["Technical Complexity"], "Votes":int(r["Votes"]), "Priority":r["Priority Band"]} for r in ranked])
+    if not points.empty:
+        chart = alt.Chart(points).mark_circle(opacity=.65,stroke="#334155").encode(x=alt.X("Complexity:Q",scale=alt.Scale(domain=[.5,5.5]),axis=alt.Axis(values=[1,2,3,4,5]),title="Technical Complexity (higher = harder)"),y=alt.Y("Impact:Q",scale=alt.Scale(domain=[.5,5.5]),axis=alt.Axis(values=[1,2,3,4,5]),title="Business Impact"),size=alt.Size("Votes:Q",scale=alt.Scale(range=[70,1800])),color=alt.Color("Priority:N",scale=alt.Scale(domain=bands[:3],range=["#61935B","#D1A62C","#C26B78"])),tooltip=list(points.columns)).properties(height=350).interactive()
+        st.altair_chart(chart,use_container_width=True)
+        st.caption("Bubble size reflects votes. Requests with identical ratings may overlap; hover for details.")
+    else:
+        st.info("Analyze requests or assign ratings to populate this chart.")
+    st.subheader("Top 10 Prioritized Enhancement Requests")
+    if ranked:
+        cols = ["Rank","Request ID","Customer","Votes","Business Impact","Technical Complexity","Priority Score","Request Description"]
+        st.dataframe(pd.DataFrame(ranked[:10])[cols],hide_index=True,use_container_width=True,column_config={"Priority Score":st.column_config.NumberColumn(format="%.2f")})
+    else:
+        st.info("No ranked requests yet.")
+    if st.button("Open Enhancement Request Overview",key="dashboard_overview"):
+        st.session_state["navigation"]="Overview"
+        st.rerun()
+
+
 admin_access()
 analytics_session()
-pages = ["Overview", "Duplicate Enhancement Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
+pages = ["Executive Dashboard", "Overview", "Duplicate Enhancement Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
 if is_admin():
     pages.append("Feedback Management")
 if st.session_state.get("navigation") not in pages:
-    st.session_state["navigation"] = "Overview"
+    st.session_state["navigation"] = "Executive Dashboard"
 st.markdown("### Application Navigation")
 st.caption("Usage analytics include publicly visible session activity, approximate locations and network organizations. IP addresses are restricted to administrators.")
 st.markdown("<style>[class*=st-key-nav_] button {background: white !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
@@ -1297,7 +1337,9 @@ try:
         st.success(state.pop("edit_notice"))
         checkpoint()
     rows = inventory(df, state)
-    if page == "Overview":
+    if page == "Executive Dashboard":
+        show_executive_dashboard(rows, state)
+    elif page == "Overview":
         a,b,c = st.columns(3)
         a.metric("Total stored requests",len(rows)+len(state["archived"]))
         b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))

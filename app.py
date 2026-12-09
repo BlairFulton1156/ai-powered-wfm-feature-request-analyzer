@@ -114,18 +114,35 @@ def analytics_session():
     role = "Administrator" if is_admin() else "Visitor"
     sid = st.session_state.setdefault("analytics_" + role, uuid.uuid4().hex[:12])
     now = datetime.now(timezone.utc).isoformat()
-    ip = None
-    try:
-        import ipaddress
-        candidate = st.context.ip_address
-        if candidate:
-            ip = str(ipaddress.ip_address(candidate))
-    except (AttributeError, ValueError, TypeError):
-        pass
     with closing(connect_db()) as conn, conn:
-        conn.execute("INSERT INTO analytics_sessions (id,role,first_seen,last_seen,ip) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen", (sid,role,now,now,ip))
-        conn.execute("UPDATE analytics_sessions SET ip=NULL, city=NULL, network=NULL WHERE last_seen < ?", ((datetime.now(timezone.utc)-timedelta(days=30)).isoformat(),))
+        conn.execute("INSERT INTO analytics_sessions (id,role,first_seen,last_seen,ip) VALUES (?,?,?,?,NULL) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen", (sid,role,now,now))
+        conn.execute("UPDATE analytics_sessions SET ip=NULL WHERE ip IS NOT NULL")
+        conn.execute("UPDATE analytics_sessions SET city=NULL, network=NULL WHERE last_seen < ?", ((datetime.now(timezone.utc)-timedelta(days=30)).isoformat(),))
     return sid
+
+
+def share_visitor_geography(sid):
+    import streamlit.components.v1 as components
+    key = "geo_saved_" + sid
+    if st.session_state.get(key):
+        return
+    with st.sidebar:
+        st.caption("Optional: share approximate city, country and network organization with IPinfo and this app. These fields appear in public session analytics. Raw IP is not stored by this app.")
+        geo = components.declare_component("geo_lookup", path=str(Path(__file__).resolve().parent / "geo_component"))
+        result = geo(key="geo_" + sid, default=None)
+        if not isinstance(result, dict):
+            return
+        country = result.get("country")
+        city = result.get("city")
+        network = result.get("network")
+        if not isinstance(country, str) or not re.fullmatch(r"[A-Z]{2}", country):
+            return
+        if not all(isinstance(v, str) and 0 < len(v) <= 200 and v.isprintable() for v in (city, network)):
+            return
+        with closing(connect_db()) as conn, conn:
+            conn.execute("UPDATE analytics_sessions SET country=?,city=?,network=? WHERE id=?", (country,city,network,sid))
+        st.session_state[key] = True
+        st.rerun()
 
 
 def analytics_event(event, response=None):
@@ -161,15 +178,12 @@ def show_visitor_analytics():
         col.metric(label,value)
     st.subheader("Geographic Representation")
     counts = countries.value_counts()
-    if not is_admin():
-        counts = counts[counts >= 3]
     if counts.empty:
         st.info("Geographic information is not yet available for display.")
     else:
         st.dataframe(counts.rename_axis("Country").reset_index(name="Visitor Sessions"),hide_index=True)
     show_session_details(sessions, events)
-    if is_admin():
-        show_private_analytics(sessions, events)
+    show_api_expenditure(sessions, events)
     st.subheader("API Consumption")
     for col,(label,value) in zip(st.columns(3),[("Input Tokens",int(api.input_tokens.sum())),("Output Tokens",int(api.output_tokens.sum())),("Total Tokens",int(api.input_tokens.sum()+api.output_tokens.sum()))]):
         col.metric(label,f"{value:,}")
@@ -188,7 +202,7 @@ def show_visitor_analytics():
 def show_session_details(sessions, events):
     admin = is_admin()
     st.subheader("Visitor Session Details")
-    st.caption("Session activity, approximate locations and network organizations are visible publicly. IP addresses are administrator-only. Proxy addresses may not identify the visitor.")
+    st.caption("Session activity, approximate locations and network organizations are visible publicly. Geographic fields are optional, approximate and browser-reported. Raw IP addresses are not collected.")
     detail = sessions.copy()
     detail = detail[["country","city","ip","network","id","role","first_seen","last_seen"]]
     detail["Visit Duration"] = (pd.to_datetime(detail.last_seen,utc=True)-pd.to_datetime(detail.first_seen,utc=True)).dt.total_seconds().clip(lower=0).map(lambda v: f"{int(v)//60}m {int(v)%60:02d}s")
@@ -205,13 +219,13 @@ def show_session_details(sessions, events):
     if not admin:
         detail = detail.drop(columns="IP Address")
     st.dataframe(detail,hide_index=True,column_config={name:st.column_config.NumberColumn(name,format="%,d") for name in ("Input Tokens","Output Tokens","Cached Tokens")})
-    if admin:
-        st.download_button("Export private session analytics",detail.to_csv(index=False).encode(),"visitor_analytics.csv","text/csv")
+    safe_export = detail.copy()
+    for column in safe_export.columns:
+        safe_export[column] = safe_export[column].map(lambda v: "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v)
+    st.download_button("Export Session Analytics",safe_export.to_csv(index=False).encode(),"visitor_analytics.csv","text/csv")
 
 
-def show_private_analytics(sessions, events):
-    if not is_admin():
-        return
+def show_api_expenditure(sessions, events):
     st.subheader("Estimated API Expenditure")
     st.caption("Configure model-specific USD rates per million tokens in WFM_API_RATES_JSON. Unpriced usage is excluded, not treated as free.")
     try:
@@ -1288,14 +1302,14 @@ def show_executive_dashboard(rows, state):
 
 
 admin_access()
-analytics_session()
+share_visitor_geography(analytics_session())
 pages = ["Executive Dashboard", "Overview", "Duplicate Enhancement Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
 if is_admin():
     pages.append("Feedback Management")
 if st.session_state.get("navigation") not in pages:
     st.session_state["navigation"] = "Executive Dashboard"
 st.markdown("### Application Navigation")
-st.caption("Usage analytics include publicly visible session activity, approximate locations and network organizations. IP addresses are restricted to administrators.")
+st.caption("Usage analytics include publicly visible session activity, approximate locations and network organizations. Geographic sharing is optional; raw IP addresses are not collected.")
 st.markdown("<style>[class*=st-key-nav_] button {background: white !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
 nav_cols = st.columns(len(pages))
 for col, destination in zip(nav_cols, pages):

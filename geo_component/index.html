@@ -1,42 +1,7 @@
-﻿<!DOCTYPE html>
-<html>
-<body>
-<button onclick="lookup()" style="padding:12px;cursor:pointer">
-    Share Approximate Location
-</button>
-<pre id="result"></pre>
-<script>
-function send(type, data) {
-    window.parent.postMessage({
-        isStreamlitMessage: true,
-        type: type,
-        ...data
-    }, "*");
-}
-
-send("streamlit:componentReady", {apiVersion: 1});
-send("streamlit:setFrameHeight", {height: 180});
-
-async function lookup() {
-    const result = document.getElementById("result");
-    result.textContent = "Retrieving location...";
-    try {
-        const response = await fetch("https://ipinfo.io/json");
-        if (!response.ok) throw new Error(response.status);
-        const data = await response.json();
-        send("streamlit:setComponentValue", {
-            value: {
-                country: data.country,
-                city: data.city,
-                network: data.org
-            },
-            dataType: "json"
-        });
-        result.textContent = "Location submitted.";
-    } catch (error) {
-        result.textContent = "Lookup failed: " + error.message;
-    }
-}
-</script>
-</body>
-</html>
+<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;font:14px sans-serif;color:inherit"><button id="share" style="padding:8px;cursor:pointer;border:1px solid #aaa;border-radius:6px;background:white;color:#222">Share Approximate Location</button><div id="status" role="status"></div><script>
+const send=(type,extra={})=>parent.postMessage({isStreamlitMessage:true,type,...extra},'*');
+send('streamlit:componentReady',{apiVersion:1});
+send('streamlit:setFrameHeight',{height:76});
+const button=document.getElementById('share'), status=document.getElementById('status');
+button.onclick=async()=>{button.disabled=true;status.textContent='Looking up location…';try{const r=await fetch('https://ipinfo.io/json',{credentials:'omit',signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('Lookup unavailable');const d=await r.json();if(!d.country||!d.city||!d.org)throw Error('Incomplete location');send('streamlit:setComponentValue',{value:{country:d.country,city:d.city,network:d.org},dataType:'json'});status.textContent='Location submitted.';}catch(e){status.textContent='Location unavailable. Try again.';button.disabled=false;}};
+</script></body></html>

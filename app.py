@@ -81,6 +81,18 @@ def admin_access():
 
 def connect_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    seed = Path(__file__).resolve().parent / "demo_seed.sqlite3"
+    if seed.is_file():
+        with sqlite3.connect(seed.as_uri() + "?mode=ro", uri=True) as source:
+            with sqlite3.connect(DB_PATH, timeout=15) as destination:
+                destination.execute("BEGIN IMMEDIATE")
+                exists = destination.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='datasets'"
+                ).fetchone()
+                if not exists:
+                    for statement in source.iterdump():
+                        if statement not in ("BEGIN TRANSACTION;", "COMMIT;"):
+                            destination.execute(statement)
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.execute("CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, records TEXT NOT NULL, workflow TEXT NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, dataset_id TEXT NOT NULL, timestamp TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, request_id TEXT, field TEXT, previous TEXT, current TEXT, reason TEXT)")

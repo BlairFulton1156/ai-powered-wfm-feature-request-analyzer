@@ -861,7 +861,7 @@ def show_duplicates(df, state, dataset_id):
 
 
 def show_analysis(rows, state, dataset_id):
-    st.subheader("AI-Powered Enhancement Request Analysis")
+    st.subheader("AI Analysis Details")
     st.caption("AI complexity ratings are preliminary estimates. Product Management should validate feasibility and complexity with Engineering and record any rating override.")
     active = [r for r in rows if r["Status"] != "Merged"]
     by_id = {r["Request ID"]: r for r in rows}
@@ -875,22 +875,7 @@ def show_analysis(rows, state, dataset_id):
     pending = [r for r in active if r["Request ID"] not in state["analysis"]]
     st.caption(f"{len(active)-len(pending)} of {len(active)} active requests analyzed.")
     if pending:
-        st.info(f"{len(pending)} request(s) awaiting AI analysis. Click below to analyze outstanding requests and update prioritization.")
-    if st.button("Analyze All Enhancement Requests", key=f"bulk_{dataset_id}", type="primary", disabled=not pending or len(active)>50):
-        analyze_pending(state, pending)
-        checkpoint()
-        st.rerun()
-    notice = state.get("analysis_notice")
-    if notice:
-        st.write(f"Last analysis: {notice['completed']} of {notice['total']} requests completed.")
-        for failure in notice["failures"]:
-            st.warning(failure)
-    pending = [r for r in active if r["Request ID"] not in state["analysis"]]
-    if st.button("Analyze Enhancement Request", disabled=rid in state["analysis"] or row["Status"]=="Merged"):
-        analyze_pending(state, [row])
-        if rid in state["analysis"]:
-            checkpoint()
-            st.rerun()
+        st.info(f"{len(pending)} request(s) awaiting AI analysis. An administrator can retry outstanding requests.")
     result = state["analysis"].get(rid)
     if not result:
         return
@@ -1073,13 +1058,20 @@ def priority_legend(inventory_view=False):
     st.markdown('<div style="text-align:center;line-height:2">' + legend + '</div>', unsafe_allow_html=True)
 
 
+def navigation_banner(body, destination, key):
+    with st.container(key="banner_" + key):
+        st.markdown('<div style="color:#245A91;font-size:1.15rem;line-height:1.6;text-align:center"><p style="margin:0 0 12px">' + body + '</p></div>', unsafe_allow_html=True)
+        st.button(destination, key="link_" + key, on_click=lambda: st.session_state.update(navigation=destination), use_container_width=True)
+    st.markdown("""<style>[class*="st-key-banner_"] {background:#F0F6FC;padding:16px;border-radius:8px;} [class*="st-key-link_"] button {background:transparent!important;border:0!important;color:#0066CC!important;min-height:0;padding:0;} [class*="st-key-link_"] button p {color:#0066CC!important;text-decoration:underline;font-weight:600;}</style>""", unsafe_allow_html=True)
+
+
 def show_editor(rows, state, dataset_id, weights):
     st.markdown('<h3 style="text-align:center">Enhancement Request Inventory</h3>', unsafe_allow_html=True)
     admin = is_admin()
     editable_fields = {"Votes", "Business Impact", "Technical Complexity"}
     if admin:
         editable_fields.update({"Request Description", "Reason/ Rationale"})
-    st.markdown('<div style="background:#F0F6FC;color:#245A91;padding:16px;border-radius:8px;font-size:1.15rem;font-weight:400;line-height:1.6;text-align:center"><p style="margin:0 0 12px">In this spreadsheet, you can modify <b>Votes, Business Impact, and/or Technical Complexity</b> to see how your changes affect enhancement request prioritization.</p><p style="margin:0">After making your changes, click <b>Save Changes &amp; Recalculate Priorities</b>. You can then view the updated priority scores and rankings in the master prioritization spreadsheet above, <b>Enhancement Request Prioritization</b>.</p></div>', unsafe_allow_html=True)
+    navigation_banner('You can modify <b>Votes, Business Impact, and/or Technical Complexity</b> to determine how your changes affect enhancement request prioritization.</p><p style="margin:0">After making your changes, click <b>Save Changes &amp; Recalculate Priorities</b>. To view updated Priority Scores and rankings, navigate to:', 'Enhancement Request Prioritization (Read-Only)', 'show_editor')
     if admin:
         st.caption("Administrators may also edit request description and rationale. Merged rows are read-only.")
     table = pd.DataFrame(rows)[REQUIRED_COLUMNS + ["Status"]].copy()
@@ -1188,7 +1180,7 @@ def show_editor(rows, state, dataset_id, weights):
 
 def show_priorities(rows, weights):
     st.markdown('<h3 style="text-align:center">Enhancement Request Prioritization</h3>', unsafe_allow_html=True)
-    st.markdown('<div style="background:#F0F6FC;color:#245A91;padding:16px;border-radius:8px;font-size:1.15rem;font-weight:400;line-height:1.6;text-align:center"><p style="margin:0 0 12px"><b>The following spreadsheet is read-only and serves as the master list for enhancement request prioritization.</b></p><p style="margin:0">You <i>can</i> modify <b>Votes, Business Impact, and/or Technical Complexity</b> in the <b>Enhancement Request Inventory</b> spreadsheet at the bottom of this page to see how your changes affect the priority scores in this master spreadsheet.</p></div>', unsafe_allow_html=True)
+    navigation_banner('<b>This read-only table serves as the master list for enhancement request prioritization.</b></p><p style="margin:0">To determine how changes to <b>Votes, Business Impact, and/or Technical Complexity</b> affect Priority Scores, navigate to:', 'Enhancement Request Inventory (Editable)', 'show_priorities')
     if sum(weights)!=100:
         st.warning("Weights must total 100%.")
         return
@@ -1283,7 +1275,11 @@ def visitor_requests(df, state, dataset_id):
             else:
                 state["visitor_rows"].append(record)
                 state["original_ids"].append(rid)
-            state["edit_notice"] = f"Enhancement request {rid} saved. Open the Enhancement Request Workspace and click Analyze All Enhancement Requests to generate ratings and include it in the prioritization table."
+            state["edit_notice"] = f"Enhancement request {rid} saved. AI analysis pending."
+            checkpoint()
+            if rid not in state["analysis"]:
+                analyze_pending(state, [record])
+            state["edit_notice"] = (f"Enhancement request {rid} saved and analyzed. Priority scores recalculated." if rid in state["analysis"] else f"Enhancement request {rid} saved. AI analysis is pending; an administrator can retry it.")
             checkpoint()
             st.rerun()
 
@@ -1403,25 +1399,27 @@ def show_executive_dashboard(rows, state):
         st.dataframe(pd.DataFrame(ranked[:10])[cols],hide_index=True,use_container_width=True,column_config={"Priority Score":st.column_config.NumberColumn(format="%.2f")})
     else:
         st.info("No ranked requests yet.")
-    if st.button("Open Enhancement Request Workspace",key="dashboard_overview", use_container_width=True):
-        st.session_state["navigation"]="Enhancement Request Workspace"
+    if st.button("Open Enhancement Request Prioritization",key="dashboard_overview", use_container_width=True):
+        st.session_state["navigation"]='Enhancement Request Prioritization (Read-Only)'
         st.rerun()
 
 
 admin_access()
 share_visitor_geography(analytics_session())
-pages = ["Executive Dashboard", "Enhancement Request Workspace", "Add New Enhancement Request", "AI-Powered Enhancement Request Analysis", "Duplicate Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
+pages = ["Executive Dashboard", "Enhancement Request Prioritization (Read-Only)", "Enhancement Request Inventory (Editable)", "Add New Enhancement Request", "Duplicate Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
 if is_admin():
     pages.append("Feedback Management")
 if st.session_state.get("navigation") == "Duplicate Enhancement Request Handling":
     st.session_state["navigation"] = "Duplicate Request Handling"
+if st.session_state.get("navigation") in ("Enhancement Request Workspace", "AI-Powered Enhancement Request Analysis"):
+    st.session_state["navigation"] = 'Enhancement Request Prioritization (Read-Only)'
 if st.session_state.get("navigation") not in pages:
     st.session_state["navigation"] = "Executive Dashboard"
 st.markdown("""<style>
 .st-key-nav_0.st-key-nav_0 button {background:#D9EAD3 !important;}
 .st-key-nav_1.st-key-nav_1 button {background:#EDF5E9 !important;}
 .st-key-nav_2.st-key-nav_2 button {background:#E8EDC5 !important;}
-.st-key-nav_3.st-key-nav_3 button {background:#DCE9F8 !important;}
+.st-key-nav_3.st-key-nav_3 button {background:#A9C4E4 !important;}
  .st-key-dashboard_overview button, .st-key-return_workspace button {background:#D9EAD3 !important;color:#222 !important;font-weight:700;min-height:48px;}
 [class*="st-key-inventory_save_"] button {background:#F0F6FC !important;color:#245A91 !important;border:1px solid #D5E3F0 !important;min-height:48px;}
 [class*="st-key-inventory_save_"] button p {color:#245A91 !important;font-size:1.15rem !important;font-weight:700 !important;}
@@ -1455,8 +1453,8 @@ page = st.session_state["navigation"]
 st.divider()
 if page == "Visitor Analytics":
     show_visitor_analytics()
-    if st.button("Return to Enhancement Request Workspace", key="return_workspace", use_container_width=True):
-        st.session_state["navigation"] = "Enhancement Request Workspace"
+    if st.button("Return to Enhancement Request Prioritization", key="return_workspace", use_container_width=True):
+        st.session_state["navigation"] = 'Enhancement Request Prioritization (Read-Only)'
         st.rerun()
     st.stop()
 uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"]) if is_admin() else None
@@ -1504,22 +1502,31 @@ try:
         st.success(state.pop("edit_notice"))
         checkpoint()
     rows = inventory(df, state)
+    if is_admin():
+        with st.sidebar.expander("AI Analysis Administration"):
+            pending = [r for r in rows if r["Status"] != "Merged" and r["Request ID"] not in state["analysis"]]
+            st.caption(f"{len(pending)} outstanding requests. Existing analysis and overrides are retained.")
+            if st.button("Analyze All Enhancement Requests", disabled=not pending or len(pending)>50, key="admin_bulk_analysis"):
+                analyze_pending(state, pending)
+                st.rerun()
     if page == "Executive Dashboard":
         show_executive_dashboard(rows, state)
-    elif page == "Enhancement Request Workspace":
+    elif page == 'Enhancement Request Prioritization (Read-Only)':
         a,b,c = st.columns(3)
         a.metric("Total stored requests",len(rows)+len(state["archived"]))
         b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))
         c.metric("Consolidated requests",len(state["consolidated"]))
+        weights = state.get("weights", [30,25,15,30])
+        show_priorities(rows,weights)
+    elif page == 'Enhancement Request Inventory (Editable)':
         with st.expander("Prioritization Weights", expanded=False):
             weights = priority_weights(dataset_id, state)
         if weights != state.get("weights"):
             state["weights"] = weights
             checkpoint()
-        show_priorities(rows,weights)
-        show_editor(rows,state,dataset_id,weights)
-    elif page == "AI-Powered Enhancement Request Analysis":
-        show_analysis(rows,state,dataset_id)
+        show_editor(rows,state,dataset_id,state.get("weights", [30,25,15,30]))
+        with st.expander("AI Analysis Details and Rating Review"):
+            show_analysis(rows,state,dataset_id)
     elif page == "Add New Enhancement Request":
         visitor_requests(df,state,dataset_id)
     elif page == "Duplicate Request Handling":
@@ -1558,9 +1565,9 @@ try:
         show_feedback(dataset_id)
     elif page == "Feedback Management" and is_admin():
         show_feedback_management()
-    if page not in ("Enhancement Request Workspace", "Executive Dashboard"):
-        if st.button("Return to Enhancement Request Workspace", key="return_workspace", use_container_width=True):
-            st.session_state["navigation"] = "Enhancement Request Workspace"
+    if page not in ('Enhancement Request Prioritization (Read-Only)', "Executive Dashboard"):
+        if st.button("Return to Enhancement Request Prioritization", key="return_workspace", use_container_width=True):
+            st.session_state["navigation"] = 'Enhancement Request Prioritization (Read-Only)'
             st.rerun()
     if is_admin():
         st.sidebar.caption("Local SQLite storage; concurrent public use requires deployment safeguards.")

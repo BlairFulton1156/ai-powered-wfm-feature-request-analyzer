@@ -26,8 +26,7 @@ st.set_page_config(
 )
 
 st.markdown("<style>[data-testid='stMainBlockContainer'] {max-width: 100%; padding-left: 1rem; padding-right: 1rem; padding-top: 3.25rem;}</style>", unsafe_allow_html=True)
-st.markdown('<h1 style="text-align:center; margin-top:0; padding-top:0;">AI-Powered WFM Enhancement Request Prioritization</h1>', unsafe_allow_html=True)
-
+st.markdown('<h1 style="text-align:center; margin-top:0; padding-top:0; font-size:2.33rem; color:#142D4E;">AI-Powered WFM Enhancement Request Prioritization</h1>', unsafe_allow_html=True)
 REQUIRED_COLUMNS = [
     "Request ID",
     "Customer",
@@ -1341,33 +1340,53 @@ def matrix_groups(rows):
     return groups, len(active)-sum(map(len,groups))
 
 
-def show_matrix(rows, ranked):
+def show_matrix(rows, ranked, drill_key):
     import streamlit.components.v1 as components
     groups, unclassified = matrix_groups(rows)
     total = sum(map(len,groups))
     component = components.declare_component("request_matrix", path=str(Path(__file__).resolve().parent / "matrix_component"))
-    selected = component(counts=[len(g) for g in groups], key="request_matrix_"+dataset_id, default=None)
+    selected = component(counts=[len(g) for g in groups], key=drill_key+"_matrix_"+str(st.session_state.get(drill_key+"_matrix_revision",0)), default=None)
     st.caption(f"{total} classified; {unclassified} awaiting ratings. Matrix weights: Business Impact 32.5%, Votes 32.5%, Technical Complexity 35%. High value starts at 25 of 65 weighted points; Complexity 1–2 low, 4–5 high; rating 3 is treated as low relative effort when votes reach 55% of the active maximum for high-value requests, or 50% for lower-value requests. This demand-adjusted rule does not change engineering ratings. Votes normalized to active backlog maximum.")
-    if type(selected) is not int or not 0 <= selected < 4:
+    if type(selected) is int and 0 <= selected < 4:
+        selection = ("quadrant", selected)
+        if st.session_state.get(drill_key) != selection:
+            st.session_state[drill_key] = selection
+            st.session_state[drill_key+"_area_revision"] = st.session_state.get(drill_key+"_area_revision",0)+1
+            st.rerun()
+    return groups
+
+
+def show_dashboard_drilldown(active, labels, ranked, groups, drill_key):
+    selection = st.session_state.get(drill_key)
+    if selection is None:
         return
-    heading, _, heading_color = MATRIX_QUADRANTS[selected]
+    def clear_selection():
+        st.session_state.pop(drill_key, None)
+        for suffix in ("_area_revision", "_matrix_revision"):
+            st.session_state[drill_key+suffix] = st.session_state.get(drill_key+suffix,0)+1
+    kind, selected = selection
+    if kind == "quadrant":
+        heading, _, heading_color = MATRIX_QUADRANTS[selected]
+        matching = groups[selected]
+    else:
+        heading, heading_color = selected, "#EDF4FA"
+        matching = [r for r, label in zip(active, labels) if label and standardized_area(label) == selected]
     st.markdown(
-        f'<h3 style="text-align:center;"><span style="display:inline-block; '
-        f'background-color:{heading_color}; color:#000000; border:2px solid #000000; '
-        f'border-radius:8px; padding:4px 12px; max-width:100%; box-sizing:border-box; '
-        f'font-weight:700;">{heading}</span></h3>',
+        f'<h3 style="text-align:center;"><span style="display:inline-block; background-color:{heading_color}; color:#000000; border:2px solid #000000; border-radius:8px; padding:4px 12px; font-weight:700;">{heading}</span></h3>',
         unsafe_allow_html=True,
     )
-    if not groups[selected]:
-        st.info("No enhancement requests in this quadrant.")
+    st.caption(f"{len(matching)} matching enhancement requests")
+    st.button("Clear Selection", key=drill_key+"_clear", on_click=clear_selection)
+    if not matching:
+        st.info("No enhancement requests match this selection.")
         return
     ranks = {r["Request ID"]:r for r in ranked}
-    records = [ranks.get(r["Request ID"],r) for r in groups[selected]]
+    records = [ranks.get(r["Request ID"],r) for r in matching]
     columns = ["Rank","Priority Score"] + REQUIRED_COLUMNS + ["Status","Priority Band"]
     table = pd.DataFrame(records).reindex(columns=columns).sort_values("Rank",na_position="last")
     builder = GridOptionsBuilder.from_dataframe(table)
     format_grid(builder, table.columns)
-    AgGrid(table, gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=min(1600, max(420, 80 + len(table) * 120)), fit_columns_on_grid_load=False, key="matrix_grid_"+str(selected)+hashlib.sha256(table.to_json().encode()).hexdigest())
+    AgGrid(table, gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=min(1600, max(420, 80 + len(table) * 120)), fit_columns_on_grid_load=False, key="dashboard_grid_"+str(selection)+hashlib.sha256(table.to_json().encode()).hexdigest())
 
 
 def show_executive_dashboard(rows, state):
@@ -1377,22 +1396,41 @@ def show_executive_dashboard(rows, state):
     customers = {str(r["Customer"]).strip().casefold() for r in rows if r["Status"] != "Consolidated"}
     st.markdown('<h2 style="text-align:center;">Executive Dashboard</h2>', unsafe_allow_html=True)
     st.caption("Live backlog decision support. AI ratings are preliminary and require Product Management and Engineering validation.")
+    st.markdown("<style>[data-testid='stMetricLabel'] p {font-size: 20px !important; font-weight:600; white-space:normal !important;}</style>", unsafe_allow_html=True)
     for col, (label, value) in zip(st.columns(4), [("Active Enhancement Requests",len(active)), ("Customers Represented",len(customers)), ("Approved Consolidations",len(state["consolidated"])), ("High-Priority Requests",sum(r["Priority Band"]=="High" for r in ranked))]):
         col.metric(label, value)
     st.caption(f"{len(ranked)} of {len(active)} active requests ranked. Scores reflect current prioritization weights.")
-    st.subheader("Priority Distribution")
+    st.markdown('<h3 style="text-align:center;">Priority Distribution</h3>', unsafe_allow_html=True)
     bands = ["High", "Medium", "Low", "Unranked"]
     counts = [sum(r["Priority Band"]==b for r in ranked) for b in bands[:3]] + [len(active)-len(ranked)]
-    for col, band, count, color in zip(st.columns(4), bands, counts, ["#D9EAD3", "#FFF4CC", "#F2DADD", "#E5E7EB"]):
-        col.markdown(f'<div style="background:{color};color:#222;padding:12px;border-radius:6px;text-align:center"><b>{band}</b><br><span style="font-size:26px">{count}</span></div>', unsafe_allow_html=True)
-    st.subheader("Enhancement Requests by Functional Area")
+    for band, count, color in zip(bands, counts, ["#D9EAD3", "#FFF4CC", "#F2DADD", "#E5E7EB"]):
+        st.markdown(f'<div style="max-width:320px;margin:0 auto 6px;background:{color};color:#222;padding:6px 16px;border-radius:6px;display:flex;justify-content:space-between;align-items:center"><b>{band}</b><span style="font-size:22px;font-weight:600">{count}</span></div>', unsafe_allow_html=True)
+    st.markdown('<div style="height:25px;"></div>', unsafe_allow_html=True)
+    drill_key = "dashboard_drill_" + dataset_id
     labels = [state["analysis"].get(r["Request ID"], {}).get("functional_area") for r in active]
+    groups = show_matrix(rows, ranked, drill_key)
+    if st.session_state.get(drill_key, (None,))[0] == "quadrant":
+        show_dashboard_drilldown(active, labels, ranked, groups, drill_key)
+    st.markdown('<h3 style="text-align:center;">Enhancement Requests by Functional Area</h3>', unsafe_allow_html=True)
     areas = pd.Series([standardized_area(label) for label in labels if label], dtype=str).value_counts().rename_axis("Functional Area").reset_index(name="Requests")
     st.caption(f"{sum(not label for label in labels)} not analyzed. Existing labels are mapped locally; no additional AI calls.")
     if not areas.empty:
-        chart = alt.Chart(areas).mark_bar(color="#5485B5").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=14,labelLimit=350), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*30))
-        st.altair_chart(chart, use_container_width=True)
-    show_matrix(rows, ranked)
+        chart_key = drill_key+"_area_"+str(st.session_state.get(drill_key+"_area_revision",0))
+        area_pick = alt.selection_point(name="area_pick", fields=["Functional Area"], toggle=False, clear=False)
+        def select_area():
+            event = st.session_state.get(chart_key, {})
+            values = event.get("selection", {}).get("area_pick", [])
+            if values:
+                area = values[-1].get("Functional Area")
+                if area in FUNCTIONAL_AREAS:
+                    st.session_state[drill_key] = ("area", area)
+                    st.session_state[drill_key+"_matrix_revision"] = st.session_state.get(drill_key+"_matrix_revision",0)+1
+        st.caption("Select a functional area bar to view matching requests below.")
+        chart = alt.Chart(areas).mark_bar(color="#5485B5", cursor="pointer").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=14,labelLimit=350), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*30))
+        chart = chart.add_params(area_pick)
+        st.altair_chart(chart, use_container_width=True, key=chart_key, on_select=select_area, selection_mode="area_pick")
+    if st.session_state.get(drill_key, (None,))[0] == "area":
+        show_dashboard_drilldown(active, labels, ranked, groups, drill_key)
     if st.button("Open Enhancement Request Prioritization",key="dashboard_overview", use_container_width=True):
         st.session_state["navigation"]='Enhancement Request Prioritization (Read-Only)'
         st.rerun()
@@ -1418,7 +1456,6 @@ st.markdown("""<style>
 [class*="st-key-inventory_save_"] button {background:#F0F6FC !important;color:#245A91 !important;border:1px solid #D5E3F0 !important;min-height:48px;}
 [class*="st-key-inventory_save_"] button p {color:#245A91 !important;font-size:1.15rem !important;font-weight:700 !important;}
 </style>""", unsafe_allow_html=True)
-st.markdown('<h3 style="text-align:center;">Navigation Menu</h3>', unsafe_allow_html=True)
 st.markdown("<style>[class*=st-key-nav_] button {background: #EDF4FA !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important; text-align:center; white-space:normal; overflow-wrap:normal; text-overflow:clip;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
 st.markdown("""<style>
 .st-key-nav_0 button, .st-key-nav_1 button, .st-key-nav_2 button, .st-key-nav_3 button {min-height:60px;}

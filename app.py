@@ -20,14 +20,13 @@ from openai import OpenAI
 from st_aggrid import AgGrid, GridOptionsBuilder, JsCode, DataReturnMode, GridUpdateMode
 
 st.set_page_config(
-    page_title="AI-Powered WFM Feature Request Analyzer",
+    page_title="AI-Powered WFM Enhancement Request Prioritization",
     page_icon="📊",
     layout="wide"
 )
 
-st.markdown("<style>[data-testid='stMainBlockContainer'] {max-width: 100%; padding-left: 1rem; padding-right: 1rem;}</style>", unsafe_allow_html=True)
-st.title("AI-Powered WFM Feature Request Analyzer")
-st.subheader("Enhancement Request Handling")
+st.markdown("<style>[data-testid='stMainBlockContainer'] {max-width: 100%; padding-left: 1rem; padding-right: 1rem; padding-top: 3.25rem;}</style>", unsafe_allow_html=True)
+st.markdown('<h1 style="text-align:center; margin-top:0; padding-top:0;">AI-Powered WFM Enhancement Request Prioritization</h1>', unsafe_allow_html=True)
 
 REQUIRED_COLUMNS = [
     "Request ID",
@@ -50,33 +49,33 @@ def is_admin():
 
 def admin_access():
     with st.sidebar:
-        st.subheader("Administrator Access")
-        if is_admin():
-            st.success("Master Administrator")
-            if st.button("Administrator Logout"):
-                st.session_state.pop("admin_until", None)
-                st.rerun()
-        else:
-            st.caption("Regular user — no login required.")
-            secret = os.environ.get("WFM_ADMIN_PASSWORD", "")
-            if not secret:
-                st.caption("Administrator login is not configured.")
-                return
-            if time.time() < st.session_state.get("admin_retry_after", 0):
-                st.warning("Wait before attempting another login.")
-                return
-            with st.form("admin_login", clear_on_submit=True):
-                password = st.text_input("Password", type="password")
-                if st.form_submit_button("Administrator Login"):
-                    if hmac.compare_digest(password.encode(), secret.encode()):
-                        st.session_state["admin_until"] = time.time() + 3600
-                        st.session_state.pop("admin_failures", None)
-                        st.rerun()
-                    else:
-                        failures = st.session_state.get("admin_failures", 0) + 1
-                        st.session_state["admin_failures"] = failures
-                        st.session_state["admin_retry_after"] = time.time() + min(60, 2 ** min(failures, 6))
-                        st.error("Incorrect password.")
+        st.markdown("### Regular User Access – No Login Required")
+        with st.expander("Administrator Access", expanded=False):
+            if is_admin():
+                st.success("Master Administrator")
+                if st.button("Administrator Logout"):
+                    st.session_state.pop("admin_until", None)
+                    st.rerun()
+            else:
+                secret = os.environ.get("WFM_ADMIN_PASSWORD", "")
+                if not secret:
+                    st.caption("Administrator login is not configured.")
+                    return
+                if time.time() < st.session_state.get("admin_retry_after", 0):
+                    st.warning("Wait before attempting another login.")
+                    return
+                with st.form("admin_login", clear_on_submit=True):
+                    password = st.text_input("Password", type="password")
+                    if st.form_submit_button("Administrator Login"):
+                        if hmac.compare_digest(password.encode(), secret.encode()):
+                            st.session_state["admin_until"] = time.time() + 3600
+                            st.session_state.pop("admin_failures", None)
+                            st.rerun()
+                        else:
+                            failures = st.session_state.get("admin_failures", 0) + 1
+                            st.session_state["admin_failures"] = failures
+                            st.session_state["admin_retry_after"] = time.time() + min(60, 2 ** min(failures, 6))
+                            st.error("Incorrect password.")
 
 
 def connect_db():
@@ -110,11 +109,14 @@ def connect_db():
     return conn
 
 
-def analytics_session():
+def analytics_session(conn=None):
     role = "Administrator" if is_admin() else "Visitor"
     sid = st.session_state.setdefault("analytics_" + role, uuid.uuid4().hex[:12])
     now = datetime.now(timezone.utc).isoformat()
-    with closing(connect_db()) as conn, conn:
+    if conn is None:
+        with closing(connect_db()) as owned:
+            return analytics_session(owned)
+    with conn:
         conn.execute("INSERT INTO analytics_sessions (id,role,first_seen,last_seen,ip) VALUES (?,?,?,?,NULL) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen", (sid,role,now,now))
         conn.execute("UPDATE analytics_sessions SET ip=NULL WHERE ip IS NOT NULL")
         conn.execute("UPDATE analytics_sessions SET city=NULL, network=NULL WHERE last_seen < ?", ((datetime.now(timezone.utc)-timedelta(days=30)).isoformat(),))
@@ -124,10 +126,16 @@ def analytics_session():
 def share_visitor_geography(sid):
     import streamlit.components.v1 as components
     key = "geo_saved_" + sid
-    if st.session_state.get(key):
-        return
     with st.sidebar:
-        st.caption("Optional: share approximate city, country and network organization with IPinfo and this app. These fields appear in public session analytics. Raw IP is not stored by this app.")
+        st.caption("Approximate city, country and network are looked up automatically through IPinfo and displayed in public session analytics. IPinfo receives your IP; this app does not store it.")
+        enabled = st.checkbox("Allow approximate location lookup", value=True, key="geo_enabled_" + sid)
+        if not enabled:
+            with closing(connect_db()) as conn, conn:
+                conn.execute("UPDATE analytics_sessions SET country=NULL,city=NULL,network=NULL WHERE id=?", (sid,))
+            st.session_state.pop(key, None)
+            return
+        if st.session_state.get(key):
+            return
         geo = components.declare_component("geo_lookup", path=str(Path(__file__).resolve().parent / "geo_component"))
         result = geo(key="geo_" + sid, default=None)
         if not isinstance(result, dict):
@@ -157,15 +165,18 @@ def analytics_event(event, response=None):
         pass
 
 
+@st.fragment(run_every="30s")
 def show_visitor_analytics():
-    st.subheader("Visitor Analytics")
+    st.markdown('<h3 style="text-align:center; font-size:1.42rem;">Visitor Analytics</h3>', unsafe_allow_html=True)
     st.caption("Usage since analytics was enabled. Sessions are not unique individuals. Duration measures time between recorded interactions, not continuous attention.")
     with closing(connect_db()) as conn:
-        sessions = pd.read_sql_query("SELECT * FROM analytics_sessions",conn)
+        current_sid = analytics_session(conn)
+        recorded = conn.execute("SELECT last_seen FROM analytics_sessions WHERE id=?", (current_sid,)).fetchone()
+        sessions = pd.read_sql_query("SELECT * FROM analytics_sessions ORDER BY julianday(last_seen) DESC, julianday(first_seen) DESC, id",conn)
         events = pd.read_sql_query("SELECT * FROM analytics_events",conn)
     visitors = sessions[sessions.role == "Visitor"].copy()
     public = events[events.session_id.isin(visitors.id)]
-    duration = (pd.to_datetime(visitors.last_seen,utc=True)-pd.to_datetime(visitors.first_seen,utc=True)).dt.total_seconds()
+    duration = (pd.to_datetime(visitors.last_seen,utc=True,format="mixed")-pd.to_datetime(visitors.first_seen,utc=True,format="mixed")).dt.total_seconds()
     api = public[public.event.isin(["AI analysis", "Duplicate detection"])]
     def duration_label(seconds):
         seconds = max(0, int(seconds))
@@ -182,8 +193,24 @@ def show_visitor_analytics():
         st.info("Geographic information is not yet available for display.")
     else:
         st.dataframe(counts.rename_axis("Country").reset_index(name="Visitor Sessions"),hide_index=True)
+    st.info(f"Analytics build: consolidated evening update · Current session: {current_sid} · Latest activity: {datetime.now(ZoneInfo('America/Los_Angeles')).strftime('%b %d, %Y, %I:%M:%S %p %Z')} · Environment: {'Local' if os.name == 'nt' else 'Server'}")
+    if os.name == "nt":
+        st.caption(f"Local analytics database: {DB_PATH}")
+    st.caption(f"Current session committed timestamp (UTC): {recorded[0] if recorded else 'Missing'}")
+    st.caption(f"Stored sessions: {len(sessions)} · Latest recorded activity (PT): {display_pacific_timestamps(pd.DataFrame({'Date and Time (UTC)': [sessions.last_seen.max()]})).iloc[0,0]}")
+    if current_sid not in set(sessions.id):
+        st.error("Current session was not found in the analytics database.")
+    st.button("Refresh Session Analytics", key="refresh_session_analytics")
+    current = sessions.loc[sessions.id.eq(current_sid)]
+    if not current.empty:
+        st.markdown("**Current session — verified database record**")
+        current_display = current[["role", "first_seen", "last_seen", "country", "city"]].copy().reset_index(drop=True)
+        for field in ("first_seen", "last_seen"):
+            current_display[field] = display_pacific_timestamps(current_display[[field]].rename(columns={field: "Date and Time (UTC)"})).iloc[:, 0]
+        st.dataframe(current_display.rename(columns={"role":"Role", "first_seen":"First Visit (PT)", "last_seen":"Last Activity (PT)", "country":"Country", "city":"City"}).fillna("Unavailable"), hide_index=True)
     show_session_details(sessions, events)
-    show_api_expenditure(sessions, events)
+    if is_admin():
+        show_api_expenditure(sessions, events)
     st.subheader("API Consumption")
     for col,(label,value) in zip(st.columns(3),[("Input Tokens",int(api.input_tokens.sum())),("Output Tokens",int(api.output_tokens.sum())),("Total Tokens",int(api.input_tokens.sum()+api.output_tokens.sum()))]):
         col.metric(label,f"{value:,}")
@@ -203,9 +230,9 @@ def show_session_details(sessions, events):
     admin = is_admin()
     st.subheader("Visitor Session Details")
     st.caption("Session activity, approximate locations and network organizations are visible publicly. Geographic fields are optional, approximate and browser-reported. Raw IP addresses are not collected.")
-    detail = sessions.copy()
-    detail = detail[["country","city","ip","network","id","role","first_seen","last_seen"]]
-    detail["Visit Duration"] = (pd.to_datetime(detail.last_seen,utc=True)-pd.to_datetime(detail.first_seen,utc=True)).dt.total_seconds().clip(lower=0).map(lambda v: f"{int(v)//60}m {int(v)%60:02d}s")
+    detail = sessions.assign(_sort=pd.to_datetime(sessions.last_seen,utc=True,format="mixed")).sort_values("_sort",ascending=False,kind="stable").drop(columns="_sort")
+    detail = detail[["country","city","ip","network","id","role","first_seen","last_seen"]].reset_index(drop=True)
+    detail["Visit Duration"] = (pd.to_datetime(detail.last_seen,utc=True,format="mixed")-pd.to_datetime(detail.first_seen,utc=True,format="mixed")).dt.total_seconds().clip(lower=0).map(lambda v: f"{int(v)//60}m {int(v)%60:02d}s")
     for field in ("first_seen","last_seen"):
         detail[field] = display_pacific_timestamps(detail[[field]].rename(columns={field:"Date and Time (UTC)"})).iloc[:,0]
     totals = events.groupby("session_id")[["input_tokens","output_tokens","cached_tokens"]].sum()
@@ -218,7 +245,11 @@ def show_session_details(sessions, events):
     detail = detail.rename(columns={"country":"Country","city":"City","ip":"IP Address","network":"Network Organization","id":"Session","role":"Role","first_seen":"First Visit (PT)","last_seen":"Last Activity (PT)","input_tokens":"Input Tokens","output_tokens":"Output Tokens","cached_tokens":"Cached Tokens"})
     if not admin:
         detail = detail.drop(columns="IP Address")
-    st.dataframe(detail,hide_index=True,column_config={name:st.column_config.NumberColumn(name,format="%,d") for name in ("Input Tokens","Output Tokens","Cached Tokens")})
+    st.caption("Sorted by Last Activity (PT), newest first. First Visit (PT) remains unchanged when an existing session returns. Scroll within the table for older sessions.")
+    st.markdown(f"**Latest recorded session activity: {detail.iloc[0]['Last Activity (PT)']}** · Session {detail.iloc[0]['Session']}")
+    detail = detail[["Last Activity (PT)", "First Visit (PT)"] + [c for c in detail.columns if c not in ("Last Activity (PT)", "First Visit (PT)")]]
+    st.table(detail.head(3))
+    st.dataframe(detail,hide_index=True,height=min(850, 40+35*len(detail)),key="session_details_v5",column_config={name:st.column_config.NumberColumn(name,format="%,d") for name in ("Input Tokens","Output Tokens","Cached Tokens")})
     safe_export = detail.copy()
     for column in safe_export.columns:
         safe_export[column] = safe_export[column].map(lambda v: "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v)
@@ -226,6 +257,8 @@ def show_session_details(sessions, events):
 
 
 def show_api_expenditure(sessions, events):
+    if not is_admin():
+        return
     st.subheader("Estimated API Expenditure")
     st.caption("Configure model-specific USD rates per million tokens in WFM_API_RATES_JSON. Unpriced usage is excluded, not treated as free.")
     try:
@@ -277,7 +310,7 @@ def display_pacific_timestamps(table):
         st.warning("Pacific time zone data unavailable. Install tzdata to enable Pacific Time display.")
         return table
     table = table.copy()
-    table[column] = pd.to_datetime(table[column], utc=True, errors="coerce").dt.tz_convert(zone).dt.strftime("%b %d, %Y, %I:%M:%S %p %Z")
+    table[column] = pd.to_datetime(table[column], utc=True, errors="coerce", format="mixed").dt.tz_convert(zone).dt.strftime("%b %d, %Y, %I:%M:%S %p %Z")
     return table.rename(columns={column: "Date and Time (PT)"})
 
 
@@ -379,7 +412,7 @@ def audit_changes(conn, dataset_id, records, old, new):
 
 
 def show_audit(dataset_id):
-    st.subheader("Request Revision History")
+    st.markdown('<h3 style="text-align:center;">Request Revision History</h3>', unsafe_allow_html=True)
     st.caption("Saved changes from this release onward. Visitor identifiers represent anonymous browser sessions, not verified individuals. Timestamps are displayed in Pacific Time when time zone data is available. Baseline restores retain audit history.")
     with closing(connect_db()) as conn:
         table = pd.read_sql_query("SELECT timestamp AS 'Date and Time (UTC)', actor AS 'Modified By', action AS Action, request_id AS 'Request ID', field AS Field, previous AS 'Previous Value', current AS 'New Value', reason AS Rationale FROM audit_events WHERE dataset_id=? ORDER BY id DESC LIMIT 1000",conn,params=(dataset_id,))
@@ -581,6 +614,8 @@ def validate_data(df):
     return errors
 
 
+FUNCTIONAL_AREAS = ['Forecasting and Staffing', 'Scheduling and Schedule Optimization', 'Intraday Management and Adherence', 'Time-Off and Shift Bidding', 'Employee Self-Service', 'Reporting and Analytics', 'Quality Management and Coaching', 'Speech and Interaction Analytics', 'Administration and Configuration', 'Integrations and Platform Functionality']
+
 def analyze_request(row):
     fields = {
         "request_description": str(row["Request Description"]),
@@ -612,7 +647,7 @@ justify any lower or higher rating with available evidence and identify assumpti
 and questions Engineering must validate.
 Distinguish stated requirements from inferred needs. Do not invent market demand,
 financial figures, implementation details or product capabilities. State uncertainty.
-Keep each explanation concise."""
+Keep each explanation concise. Choose functional_area from exactly these categories: """ + "; ".join(FUNCTIONAL_AREAS)
     response = OpenAI(timeout=60.0, max_retries=0).responses.create(
         model="gpt-6-luna",
         instructions=instructions,
@@ -830,6 +865,9 @@ def show_analysis(rows, state, dataset_id):
     st.caption("AI complexity ratings are preliminary estimates. Product Management should validate feasibility and complexity with Engineering and record any rating override.")
     active = [r for r in rows if r["Status"] != "Merged"]
     by_id = {r["Request ID"]: r for r in rows}
+    if not by_id:
+        st.info("No enhancement requests available for analysis.")
+        return
     rid = st.selectbox("Select an enhancement request", list(by_id), format_func=lambda x: f"{x} — {by_id[x]['Customer']}", key=f"select_{dataset_id}")
     row = by_id[rid]
     st.text(row["Request Description"])
@@ -862,6 +900,8 @@ def show_analysis(rows, state, dataset_id):
     for field, value in result.items():
         st.markdown(f"**{field.replace('_',' ').title()}**")
         st.text(str(value))
+    if not is_admin():
+        return
     with st.expander("Product Manager Rating Override"):
         st.caption("Original AI ratings are preserved. Engineering validation remains required.")
         with st.form(f"override_{dataset_id}_{rid}"):
@@ -915,19 +955,20 @@ def ranked_requests(rows, weights):
 
 def format_grid(builder, columns, inventory_view=False):
     builder.configure_default_column(sortable=True, filter=True, resizable=True, editable=False,
-                                     minWidth=65, wrapHeaderText=True, autoHeaderHeight=True,
+                                     minWidth=48, wrapHeaderText=True, autoHeaderHeight=False,
                                      cellStyle={"lineHeight":"1.45", "paddingTop":"6px", "paddingBottom":"6px"})
-    widths = {"Request ID":180,"Customer":210,"Customer Tier":125,"Votes":95,
-              "Business Impact":135,"Technical Complexity":150,"Request Description":320,
-              "Reason/ Rationale":320,"Status":165,"Source IDs":185,"Rank":90,
-              "Priority Score":150,"Priority Band":145}
+    widths = {"Request ID":145,"Customer":145,"Customer Tier":90,"Votes":65,
+              "Business Impact":95,"Technical Complexity":120,"Request Description":280,
+              "Reason/ Rationale":280,"Status":100,"Source IDs":145,"Rank":75,
+              "Priority Score":90,"Priority Band":100}
     for col in columns:
         width = widths.get(col, 150)
         opts = {"width": width, "minWidth": width, "suppressSizeToFit": True}
         if col == "Priority Band":
             opts.update(hide=True, lockVisible=True)
-        if col in ("Customer Tier", "Business Impact", "Technical Complexity", "Priority Score"):
-            opts["headerName"] = col
+        if col in ("Customer Tier", "Business Impact", "Technical Complexity", "Priority Score", "Source IDs"):
+            opts["headerName"] = col.replace(" ", "\n", 1)
+            opts["headerClass"] = "two-line-header"
         if col in ("Request Description", "Reason/ Rationale"):
             opts.update(wrapText=True, autoHeight=True, flex=1, suppressSizeToFit=False)
         elif col in ("Customer", "Source IDs"):
@@ -951,7 +992,7 @@ def format_grid(builder, columns, inventory_view=False):
             opts["valueFormatter"] = JsCode("function(p){return p.value == null ? '' : Number(p.value).toFixed(2);}")
         builder.configure_column(col, **opts)
     lifecycle = "if(p.data.Status==='Merged') return {backgroundColor:'#C5C7CA',color:'#333333'}; if(p.data.Status==='Consolidated') return {backgroundColor:'#DCE9F8',color:'#163653'};" if inventory_view else ""
-    builder.configure_grid_options(getRowStyle=JsCode("function(p){" + lifecycle + "var colors={High:'#D9EAD3',Medium:'#FFF4CC',Low:'#F2DADD'}; var c=colors[p.data['Priority Band']]; return c ? {backgroundColor:c,color:'#222222'} : null;}"), suppressColumnVirtualisation=True)
+    builder.configure_grid_options(getRowStyle=JsCode("function(p){" + lifecycle + "var colors={High:'#D9EAD3',Medium:'#FFF4CC',Low:'#F2DADD'}; var c=colors[p.data['Priority Band']]; return c ? {backgroundColor:c,color:'#222222'} : null;}"), suppressColumnVirtualisation=True, headerHeight=56)
 
 
 def excel_export(table, sheet_name, inventory_view=False):
@@ -1026,20 +1067,21 @@ def table_exports(table, key, inventory_view=False):
 
 
 def priority_legend(inventory_view=False):
-    legend = '<span style="background:#D9EAD3;color:#222;padding:3px 8px">High · top 20%</span> &nbsp; <span style="background:#FFF4CC;color:#222;padding:3px 8px">Medium · next 40%</span> &nbsp; <span style="background:#F2DADD;color:#222;padding:3px 8px">Low · bottom 40%</span>'
+    legend = '<span style="background:#D9EAD3;color:#222;font-size:0.875em;padding:3px 8px">High · top 20%</span> &nbsp; <span style="background:#FFF4CC;color:#222;font-size:0.875em;padding:3px 8px">Medium · next 40%</span> &nbsp; <span style="background:#F2DADD;color:#222;font-size:0.875em;padding:3px 8px">Low · bottom 40%</span>'
     if inventory_view:
-        legend += ' &nbsp; <span style="background:#DCE9F8;color:#222;padding:3px 8px">Consolidated</span> &nbsp; <span style="background:#C5C7CA;color:#222;padding:3px 8px">Merged</span>'
-    st.markdown(legend, unsafe_allow_html=True)
+        legend += ' &nbsp; <span style="background:#DCE9F8;color:#222;font-size:0.875em;padding:3px 8px">Consolidated</span> &nbsp; <span style="background:#C5C7CA;color:#222;font-size:0.875em;padding:3px 8px">Merged</span>'
+    st.markdown('<div style="text-align:center;line-height:2">' + legend + '</div>', unsafe_allow_html=True)
 
 
 def show_editor(rows, state, dataset_id, weights):
-    st.subheader("Enhancement Request Inventory")
-    priority_legend(True)
+    st.markdown('<h3 style="text-align:center">Enhancement Request Inventory</h3>', unsafe_allow_html=True)
     admin = is_admin()
     editable_fields = {"Votes", "Business Impact", "Technical Complexity"}
     if admin:
         editable_fields.update({"Request Description", "Reason/ Rationale"})
-    st.info("Double-click editable cells, enter a rationale, then click Save Changes & Recalculate Priorities. " + ("Administrator: request description and rationale are also editable. Undo consolidation before editing merged sources." if admin else "Editable: Votes, Business Impact and Technical Complexity. Other fields are read-only."))
+    st.markdown('<div style="background:#F0F6FC;color:#245A91;padding:16px;border-radius:8px;font-size:1.15rem;font-weight:400;line-height:1.6;text-align:center"><p style="margin:0 0 12px">In this spreadsheet, you can modify <b>Votes, Business Impact, and/or Technical Complexity</b> to see how your changes affect enhancement request prioritization.</p><p style="margin:0">After making your changes, click <b>Save Changes &amp; Recalculate Priorities</b>. You can then view the updated priority scores and rankings in the master prioritization spreadsheet above, <b>Enhancement Request Prioritization</b>.</p></div>', unsafe_allow_html=True)
+    if admin:
+        st.caption("Administrators may also edit request description and rationale. Merged rows are read-only.")
     table = pd.DataFrame(rows)[REQUIRED_COLUMNS + ["Status"]].copy()
     table["Source IDs"] = [", ".join(r.get("Source IDs", [])) for r in rows]
     for col in ("Customer Tier", "Votes", "Business Impact", "Technical Complexity"):
@@ -1048,7 +1090,7 @@ def show_editor(rows, state, dataset_id, weights):
     bands = {r["Request ID"]:r["Priority Band"] for r in ranked}
     table["Priority Band"] = table["Request ID"].map(bands).astype("string").fillna("Unranked")
     table.loc[table["Status"] == "Merged", "Priority Band"] = "Inactive"
-    inventory_columns = REQUIRED_COLUMNS[:6] + ["Status", "Source IDs"] + REQUIRED_COLUMNS[6:] + ["Priority Band"]
+    inventory_columns = REQUIRED_COLUMNS + ["Status", "Source IDs", "Priority Band"]
     table = table[inventory_columns].copy()
     revision = state.get("editor_revision", 0)
     # Remount only when authoritative inventory changes, not on draft edits.
@@ -1061,11 +1103,14 @@ def show_editor(rows, state, dataset_id, weights):
         builder.configure_column(col, editable=active_only)
     for col in ("Customer Tier", "Votes", "Business Impact", "Technical Complexity"):
         builder.configure_column(col, cellDataType="number", cellEditor="agNumberCellEditor", cellEditorParams={"precision":0, "min":0 if col == "Votes" else 1, **({} if col == "Votes" else {"max":5})})
+    for col in ("Business Impact", "Technical Complexity"):
+        builder.configure_column(col, cellDataType=False, cellEditor="agSelectCellEditor", cellEditorParams={"values":[1,2,3,4,5]}, singleClickEdit=True, valueFormatter=JsCode("function(p){return (p.value==null?'':String(p.value))+(p.data && p.data.Status!=='Merged'?'  ▾':'');}"))
     builder.configure_grid_options(stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
-    response = AgGrid(table.copy(), gridOptions=builder.build(), data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
+    priority_legend(True)
+    response = AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
     edited = pd.DataFrame(response.data).copy() if response.data is not None else table.copy()
-    reason = st.text_area("Reason for changes (required)", key=f"inventory_reason_{editor_key}")
-    saved = st.button("Save Changes & Recalculate Priorities", key=f"inventory_save_{editor_key}", type="primary")
+    reason = st.text_area("Reason for Changes (Optional)", key=f"inventory_reason_{editor_key}")
+    saved = st.button("Save Changes & Recalculate Priorities", key=f"inventory_save_{editor_key}", type="primary", use_container_width=True)
     table_exports(table[inventory_columns], "enhancement_request_inventory", inventory_view=True)
     if not saved:
         return
@@ -1085,8 +1130,6 @@ def show_editor(rows, state, dataset_id, weights):
     for col in ("Business Impact", "Technical Complexity"):
         if (~edited[col].isna() & ~edited[col].isin([1,2,3,4,5])).any():
             errors.append(f"{col} must be blank or an integer from 1 to 5.")
-    if not reason.strip():
-        errors.append("Enter a reason for changes.")
     changes = []
     for old, new in zip(table.to_dict("records"), edited.to_dict("records")):
         delta = {}
@@ -1104,6 +1147,8 @@ def show_editor(rows, state, dataset_id, weights):
             errors.append("System-controlled fields cannot be edited.")
         if delta:
             changes.append((old, delta))
+    if not reason.strip() and any(set(delta) & {"Request Description", "Reason/ Rationale"} for _, delta in changes):
+        errors.append("Enter a reason when changing request text.")
     if errors:
         for error in errors: st.error(error)
         return
@@ -1142,9 +1187,8 @@ def show_editor(rows, state, dataset_id, weights):
 
 
 def show_priorities(rows, weights):
-    st.subheader("Enhancement Request Prioritization")
-    priority_legend()
-    st.info("Read-only table. Change Votes, Business Impact or Technical Complexity in the Enhancement Request Inventory and save to recalculate scores, ranks and bands.")
+    st.markdown('<h3 style="text-align:center">Enhancement Request Prioritization</h3>', unsafe_allow_html=True)
+    st.markdown('<div style="background:#F0F6FC;color:#245A91;padding:16px;border-radius:8px;font-size:1.15rem;font-weight:400;line-height:1.6;text-align:center"><p style="margin:0 0 12px"><b>The following spreadsheet is read-only and serves as the master list for enhancement request prioritization.</b></p><p style="margin:0">You <i>can</i> modify <b>Votes, Business Impact, and/or Technical Complexity</b> in the <b>Enhancement Request Inventory</b> spreadsheet at the bottom of this page to see how your changes affect the priority scores in this master spreadsheet.</p></div>', unsafe_allow_html=True)
     if sum(weights)!=100:
         st.warning("Weights must total 100%.")
         return
@@ -1154,10 +1198,11 @@ def show_priorities(rows, weights):
     if not ranked:
         st.info("Analyze requests or enter both ratings in the inventory to calculate priorities.")
     if ranked:
-        table = pd.DataFrame(ranked)[["Rank", "Request ID", "Customer", "Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Priority Score", "Priority Band", "Status", "Request Description", "Reason/ Rationale"]]
+        table = pd.DataFrame(ranked)[["Rank", "Request ID", "Customer", "Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Priority Score", "Priority Band", "Request Description", "Reason/ Rationale", "Status"]]
         builder = GridOptionsBuilder.from_dataframe(table)
         format_grid(builder, table.columns)
-        AgGrid(table.copy(), gridOptions=builder.build(), update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
+        priority_legend()
+        AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
         table_exports(table, "enhancement_request_prioritization")
 
 
@@ -1182,7 +1227,7 @@ def allocate_request_id():
 
 
 def visitor_requests(df, state, dataset_id):
-    st.subheader("Add Enhancement Request" if not is_admin() else "Add or Edit Enhancement Request")
+    st.subheader("Add New Enhancement Request" if not is_admin() else "Add or Edit Enhancement Request")
     visitors = {r["Request ID"] for r in state["visitor_rows"]}
     merged = {rid for r in state["consolidated"].values() for rid in r["Source IDs"]}
     options = [""] + ([rid for rid in df["Request ID"] if rid in visitors and rid not in merged] if is_admin() else [])
@@ -1238,13 +1283,14 @@ def visitor_requests(df, state, dataset_id):
             else:
                 state["visitor_rows"].append(record)
                 state["original_ids"].append(rid)
-            state["edit_notice"] = f"Enhancement request {rid} saved. Click Analyze All Enhancement Requests below to generate ratings and include it in the prioritization table."
+            state["edit_notice"] = f"Enhancement request {rid} saved. Open the Enhancement Request Workspace and click Analyze All Enhancement Requests to generate ratings and include it in the prioritization table."
             checkpoint()
             st.rerun()
 
 
 def priority_weights(dataset_id, state):
     st.subheader("Prioritization Weights")
+    st.caption("Adjust the four weights to experiment with rankings. The total must equal 100%.")
     defaults = [30, 25, 15, 30]
     keys = [f"weight_{dataset_id}_{i}" for i in range(4)]
 
@@ -1262,12 +1308,78 @@ def priority_weights(dataset_id, state):
 
 
 
+def standardized_area(label):
+    if label in FUNCTIONAL_AREAS:
+        return label
+    text = str(label or "").casefold()
+    rules = [(7, r"speech|transcri|sentiment|interaction analytics"), (6, r"quality|coaching|evaluation|form designer|dispute"), (3, r"time.off|vacation|bidding|leave|absence"), (2, r"intraday|adherence|real.time|alarm|alert|live monitor"), (0, r"forecast|staffing|shrinkage|capacity"), (4, r"self.service|employee portal|mobile"), (5, r"report|analytics|scorecard|dashboard"), (1, r"schedul|calendar|shift|activity"), (8, r"admin|configur|audit|licen|permission|tenant"), (9, r"integrat|api|platform|import|export")]
+    for index, pattern in rules:
+        if re.search(pattern, text):
+            return FUNCTIONAL_AREAS[index]
+    return FUNCTIONAL_AREAS[9]
+
+
+MATRIX_QUADRANTS = [
+    ("Quick Wins", "High Value, Low Complexity", "#A5F34B"),
+    ("Strategic Investments", "High Value, High Complexity", "#DDF56B"),
+    ("Easy Change, Questionable Value", "Low Value, Low Complexity", "#DADCEB"),
+    ("Back Burner Initiatives", "Low Value, High Complexity", "#B47C60"),
+]
+
+
+def matrix_groups(rows):
+    active = [r for r in rows if r["Status"] != "Merged"]
+    maximum = max((int(r["Votes"]) for r in active), default=0)
+    groups = [[], [], [], []]
+    for r in active:
+        if r["Business Impact"] not in (1,2,3,4,5) or r["Technical Complexity"] not in (1,2,3,4,5):
+            continue
+        value = .325 * (r["Business Impact"]-1)/4 + .325 * (int(r["Votes"])/maximum if maximum else 0)
+        complexity = .35 * (r["Technical Complexity"]-1)/4
+        # Moderate effort is treated as low relative effort only when demand
+        # justifies it. This is a value-adjusted matrix, not an engineering estimate.
+        demand = int(r["Votes"]) / maximum if maximum else 0
+        high_complexity = r["Technical Complexity"] >= 4 or (r["Technical Complexity"] == 3 and demand < (.55 if value >= .25 else .50))
+        index = (0 if value >= .25 else 2) + int(high_complexity)
+        groups[index].append(r)
+    return groups, len(active)-sum(map(len,groups))
+
+
+def show_matrix(rows, ranked):
+    import streamlit.components.v1 as components
+    groups, unclassified = matrix_groups(rows)
+    total = sum(map(len,groups))
+    component = components.declare_component("request_matrix", path=str(Path(__file__).resolve().parent / "matrix_component"))
+    selected = component(counts=[len(g) for g in groups], key="request_matrix_"+dataset_id, default=None)
+    st.caption(f"{total} classified; {unclassified} awaiting ratings. Matrix weights: Business Impact 32.5%, Votes 32.5%, Technical Complexity 35%. High value starts at 25 of 65 weighted points; Complexity 1–2 low, 4–5 high; rating 3 is treated as low relative effort when votes reach 55% of the active maximum for high-value requests, or 50% for lower-value requests. This demand-adjusted rule does not change engineering ratings. Votes normalized to active backlog maximum.")
+    if type(selected) is not int or not 0 <= selected < 4:
+        return
+    heading, _, heading_color = MATRIX_QUADRANTS[selected]
+    st.markdown(
+        f'<h3 style="text-align:center;"><span style="display:inline-block; '
+        f'background-color:{heading_color}; color:#000000; border:2px solid #000000; '
+        f'border-radius:8px; padding:4px 12px; max-width:100%; box-sizing:border-box; '
+        f'font-weight:700;">{heading}</span></h3>',
+        unsafe_allow_html=True,
+    )
+    if not groups[selected]:
+        st.info("No enhancement requests in this quadrant.")
+        return
+    ranks = {r["Request ID"]:r for r in ranked}
+    records = [ranks.get(r["Request ID"],r) for r in groups[selected]]
+    columns = ["Rank","Priority Score"] + REQUIRED_COLUMNS + ["Status","Priority Band"]
+    table = pd.DataFrame(records).reindex(columns=columns).sort_values("Rank",na_position="last")
+    builder = GridOptionsBuilder.from_dataframe(table)
+    format_grid(builder, table.columns)
+    AgGrid(table, gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=420, fit_columns_on_grid_load=False, key="matrix_grid_"+str(selected)+hashlib.sha256(table.to_json().encode()).hexdigest())
+
+
 def show_executive_dashboard(rows, state):
     import altair as alt
     active = [r for r in rows if r["Status"] != "Merged"]
     ranked, _ = ranked_requests(rows, state.get("weights", [30,25,15,30]))
     customers = {str(r["Customer"]).strip().casefold() for r in rows if r["Status"] != "Consolidated"}
-    st.header("Executive Dashboard")
+    st.markdown('<h2 style="text-align:center;">Executive Dashboard</h2>', unsafe_allow_html=True)
     st.caption("Live backlog decision support. AI ratings are preliminary and require Product Management and Engineering validation.")
     for col, (label, value) in zip(st.columns(4), [("Active Enhancement Requests",len(active)), ("Customers Represented",len(customers)), ("Approved Consolidations",len(state["consolidated"])), ("High-Priority Requests",sum(r["Priority Band"]=="High" for r in ranked))]):
         col.metric(label, value)
@@ -1278,46 +1390,75 @@ def show_executive_dashboard(rows, state):
     for col, band, count, color in zip(st.columns(4), bands, counts, ["#D9EAD3", "#FFF4CC", "#F2DADD", "#E5E7EB"]):
         col.markdown(f'<div style="background:{color};color:#222;padding:12px;border-radius:6px;text-align:center"><b>{band}</b><br><span style="font-size:26px">{count}</span></div>', unsafe_allow_html=True)
     st.subheader("Enhancement Requests by Functional Area")
-    areas = pd.Series([state["analysis"].get(r["Request ID"], {}).get("functional_area") or "Not analyzed" for r in active], dtype=str).value_counts().rename_axis("Functional Area").reset_index(name="Requests")
+    labels = [state["analysis"].get(r["Request ID"], {}).get("functional_area") for r in active]
+    areas = pd.Series([standardized_area(label) for label in labels if label], dtype=str).value_counts().rename_axis("Functional Area").reset_index(name="Requests")
+    st.caption(f"{sum(not label for label in labels)} not analyzed. Existing labels are mapped locally; no additional AI calls.")
     if not areas.empty:
         chart = alt.Chart(areas).mark_bar(color="#5485B5").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=14,labelLimit=350), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*30))
         st.altair_chart(chart, use_container_width=True)
-    st.subheader("Business Impact vs. Technical Complexity")
-    points = pd.DataFrame([{"Request ID":r["Request ID"], "Customer":r["Customer"], "Impact":r["Business Impact"], "Complexity":r["Technical Complexity"], "Votes":int(r["Votes"]), "Priority":r["Priority Band"]} for r in ranked])
-    if not points.empty:
-        chart = alt.Chart(points).mark_circle(opacity=.65,stroke="#334155").encode(x=alt.X("Complexity:Q",scale=alt.Scale(domain=[.5,5.5]),axis=alt.Axis(values=[1,2,3,4,5]),title="Technical Complexity (higher = harder)"),y=alt.Y("Impact:Q",scale=alt.Scale(domain=[.5,5.5]),axis=alt.Axis(values=[1,2,3,4,5]),title="Business Impact"),size=alt.Size("Votes:Q",scale=alt.Scale(range=[70,1800])),color=alt.Color("Priority:N",scale=alt.Scale(domain=bands[:3],range=["#61935B","#D1A62C","#C26B78"])),tooltip=list(points.columns)).properties(height=350).interactive()
-        st.altair_chart(chart,use_container_width=True)
-        st.caption("Bubble size reflects votes. Requests with identical ratings may overlap; hover for details.")
-    else:
-        st.info("Analyze requests or assign ratings to populate this chart.")
-    st.subheader("Top 10 Prioritized Enhancement Requests")
+    show_matrix(rows, ranked)
+    st.markdown('<h3 style="text-align:center;">Top 10 Prioritized Enhancement Requests</h3>', unsafe_allow_html=True)
     if ranked:
         cols = ["Rank","Request ID","Customer","Votes","Business Impact","Technical Complexity","Priority Score","Request Description"]
         st.dataframe(pd.DataFrame(ranked[:10])[cols],hide_index=True,use_container_width=True,column_config={"Priority Score":st.column_config.NumberColumn(format="%.2f")})
     else:
         st.info("No ranked requests yet.")
-    if st.button("Open Enhancement Request Overview",key="dashboard_overview"):
-        st.session_state["navigation"]="Overview"
+    if st.button("Open Enhancement Request Workspace",key="dashboard_overview", use_container_width=True):
+        st.session_state["navigation"]="Enhancement Request Workspace"
         st.rerun()
 
 
 admin_access()
 share_visitor_geography(analytics_session())
-pages = ["Executive Dashboard", "Overview", "Duplicate Enhancement Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
+pages = ["Executive Dashboard", "Enhancement Request Workspace", "Add New Enhancement Request", "AI-Powered Enhancement Request Analysis", "Duplicate Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
 if is_admin():
     pages.append("Feedback Management")
+if st.session_state.get("navigation") == "Duplicate Enhancement Request Handling":
+    st.session_state["navigation"] = "Duplicate Request Handling"
 if st.session_state.get("navigation") not in pages:
     st.session_state["navigation"] = "Executive Dashboard"
-st.markdown("### Application Navigation")
-st.caption("Usage analytics include publicly visible session activity, approximate locations and network organizations. Geographic sharing is optional; raw IP addresses are not collected.")
-st.markdown("<style>[class*=st-key-nav_] button {background: white !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
-nav_cols = st.columns(len(pages))
-for col, destination in zip(nav_cols, pages):
+st.markdown("""<style>
+.st-key-nav_0.st-key-nav_0 button {background:#D9EAD3 !important;}
+.st-key-nav_1.st-key-nav_1 button {background:#EDF5E9 !important;}
+.st-key-nav_2.st-key-nav_2 button {background:#E8EDC5 !important;}
+.st-key-nav_3.st-key-nav_3 button {background:#DCE9F8 !important;}
+ .st-key-dashboard_overview button, .st-key-return_workspace button {background:#D9EAD3 !important;color:#222 !important;font-weight:700;min-height:48px;}
+[class*="st-key-inventory_save_"] button {background:#F0F6FC !important;color:#245A91 !important;border:1px solid #D5E3F0 !important;min-height:48px;}
+[class*="st-key-inventory_save_"] button p {color:#245A91 !important;font-size:1.15rem !important;font-weight:700 !important;}
+</style>""", unsafe_allow_html=True)
+st.markdown('<h3 style="text-align:center;">Navigation Menu</h3>', unsafe_allow_html=True)
+st.markdown('<div style="text-align:center; font-size:0.875rem; opacity:0.65; margin-bottom:1rem;">Usage analytics include publicly visible session activity, approximate locations and network organizations. Approximate IP-based lookup is automatic unless disabled in the sidebar; raw IP addresses are not stored by this app.</div>', unsafe_allow_html=True)
+st.markdown("<style>[class*=st-key-nav_] button {background: #EDF4FA !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important; text-align:center; white-space:normal; overflow-wrap:normal; text-overflow:clip;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
+st.markdown("""<style>
+.st-key-nav_0 button, .st-key-nav_1 button, .st-key-nav_2 button, .st-key-nav_3 button {min-height:60px;}
+.st-key-nav_4 button, .st-key-nav_5 button, .st-key-nav_6 button, .st-key-nav_7 button, .st-key-nav_8 button {min-height:40px; padding-top:4px; padding-bottom:4px;}
+.st-key-nav_0 button p, .st-key-nav_1 button p, .st-key-nav_2 button p, .st-key-nav_3 button p {font-size:20px !important; font-weight:700 !important;}
+.st-key-nav_4 button p, .st-key-nav_5 button p, .st-key-nav_6 button p, .st-key-nav_7 button p {font-size:18px !important; font-weight:700 !important;}
+.st-key-nav_8 button p {font-weight:500 !important;}
+</style>""", unsafe_allow_html=True)
+
+def render_nav_button(col, destination):
     if col.button(destination, key=f"nav_{pages.index(destination)}", type="primary" if st.session_state["navigation"] == destination else "secondary", use_container_width=True):
         st.session_state["navigation"] = destination
         st.rerun()
+
+for col, destination in zip(st.columns(4), pages[:4]):
+    render_nav_button(col, destination)
+secondary_pages = pages[4:8]
+secondary_cols = st.columns([0.35, 1, 1, 1, 1, 0.35])
+for col, destination in zip(secondary_cols[1:-1], secondary_pages):
+    render_nav_button(col, destination)
+if is_admin():
+    with st.sidebar:
+        render_nav_button(st, "Feedback Management")
 page = st.session_state["navigation"]
 st.divider()
+if page == "Visitor Analytics":
+    show_visitor_analytics()
+    if st.button("Return to Enhancement Request Workspace", key="return_workspace", use_container_width=True):
+        st.session_state["navigation"] = "Enhancement Request Workspace"
+        st.rerun()
+    st.stop()
 uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"]) if is_admin() else None
 try:
     saved = saved_datasets()
@@ -1365,7 +1506,7 @@ try:
     rows = inventory(df, state)
     if page == "Executive Dashboard":
         show_executive_dashboard(rows, state)
-    elif page == "Overview":
+    elif page == "Enhancement Request Workspace":
         a,b,c = st.columns(3)
         a.metric("Total stored requests",len(rows)+len(state["archived"]))
         b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))
@@ -1377,9 +1518,11 @@ try:
             checkpoint()
         show_priorities(rows,weights)
         show_editor(rows,state,dataset_id,weights)
-        visitor_requests(df,state,dataset_id)
+    elif page == "AI-Powered Enhancement Request Analysis":
         show_analysis(rows,state,dataset_id)
-    elif page == "Duplicate Enhancement Request Handling":
+    elif page == "Add New Enhancement Request":
+        visitor_requests(df,state,dataset_id)
+    elif page == "Duplicate Request Handling":
         st.subheader("Duplicate Enhancement Request Summary")
         consolidated = state["consolidated"]
         merged = {rid for row in consolidated.values() for rid in row["Source IDs"]}
@@ -1411,12 +1554,14 @@ try:
                 st.info("No consolidation history yet.")
     elif page == "Request Revision History":
         show_audit(dataset_id)
-    elif page == "Visitor Analytics":
-        show_visitor_analytics()
     elif page == "Provide Application Feedback":
         show_feedback(dataset_id)
     elif page == "Feedback Management" and is_admin():
         show_feedback_management()
+    if page not in ("Enhancement Request Workspace", "Executive Dashboard"):
+        if st.button("Return to Enhancement Request Workspace", key="return_workspace", use_container_width=True):
+            st.session_state["navigation"] = "Enhancement Request Workspace"
+            st.rerun()
     if is_admin():
         st.sidebar.caption("Local SQLite storage; concurrent public use requires deployment safeguards.")
 except Exception as error:

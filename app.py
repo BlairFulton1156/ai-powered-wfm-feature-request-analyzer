@@ -1367,7 +1367,7 @@ def show_matrix(rows, ranked):
     table = pd.DataFrame(records).reindex(columns=columns).sort_values("Rank",na_position="last")
     builder = GridOptionsBuilder.from_dataframe(table)
     format_grid(builder, table.columns)
-    AgGrid(table, gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=420, fit_columns_on_grid_load=False, key="matrix_grid_"+str(selected)+hashlib.sha256(table.to_json().encode()).hexdigest())
+    AgGrid(table, gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=min(1600, max(420, 80 + len(table) * 120)), fit_columns_on_grid_load=False, key="matrix_grid_"+str(selected)+hashlib.sha256(table.to_json().encode()).hexdigest())
 
 
 def show_executive_dashboard(rows, state):
@@ -1393,12 +1393,6 @@ def show_executive_dashboard(rows, state):
         chart = alt.Chart(areas).mark_bar(color="#5485B5").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=14,labelLimit=350), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*30))
         st.altair_chart(chart, use_container_width=True)
     show_matrix(rows, ranked)
-    st.markdown('<h3 style="text-align:center;">Top 10 Prioritized Enhancement Requests</h3>', unsafe_allow_html=True)
-    if ranked:
-        cols = ["Rank","Request ID","Customer","Votes","Business Impact","Technical Complexity","Priority Score","Request Description"]
-        st.dataframe(pd.DataFrame(ranked[:10])[cols],hide_index=True,use_container_width=True,column_config={"Priority Score":st.column_config.NumberColumn(format="%.2f")})
-    else:
-        st.info("No ranked requests yet.")
     if st.button("Open Enhancement Request Prioritization",key="dashboard_overview", use_container_width=True):
         st.session_state["navigation"]='Enhancement Request Prioritization (Read-Only)'
         st.rerun()
@@ -1425,7 +1419,6 @@ st.markdown("""<style>
 [class*="st-key-inventory_save_"] button p {color:#245A91 !important;font-size:1.15rem !important;font-weight:700 !important;}
 </style>""", unsafe_allow_html=True)
 st.markdown('<h3 style="text-align:center;">Navigation Menu</h3>', unsafe_allow_html=True)
-st.markdown('<div style="text-align:center; font-size:0.875rem; opacity:0.65; margin-bottom:1rem;">Usage analytics include publicly visible session activity, approximate locations and network organizations. Approximate IP-based lookup is automatic unless disabled in the sidebar; raw IP addresses are not stored by this app.</div>', unsafe_allow_html=True)
 st.markdown("<style>[class*=st-key-nav_] button {background: #EDF4FA !important; color: #222 !important; border: 1px solid #bbb;} [class*=st-key-nav_] button p {font-weight: 700 !important; text-align:center; white-space:normal; overflow-wrap:normal; text-overflow:clip;} [class*=st-key-nav_] button[kind=primary] {border: 2px solid #555 !important;}</style>", unsafe_allow_html=True)
 st.markdown("""<style>
 .st-key-nav_0 button, .st-key-nav_1 button, .st-key-nav_2 button, .st-key-nav_3 button {min-height:60px;}

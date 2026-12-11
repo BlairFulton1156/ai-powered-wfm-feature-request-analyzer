@@ -826,7 +826,7 @@ def style_rows(table):
 
 
 def show_duplicates(df, state, dataset_id):
-    st.subheader("Potential Duplicate Enhancement Requests", anchor="outstanding-duplicate-groups")
+    st.markdown('<h3 id="outstanding-duplicate-groups" style="text-align:center;font-size:26px;font-weight:700;margin:24px 0 12px">Potential Duplicate Enhancement Requests</h3>', unsafe_allow_html=True)
     merged_ids = {rid for row in state["consolidated"].values() for rid in row["Source IDs"]}
     positions = [i for i, rid in enumerate(df["Request ID"]) if rid not in merged_ids]
     st.caption("Detection compares active original requests. Approved request consolidations remain available for review and undo; nested consolidation is not supported.")
@@ -1074,9 +1074,9 @@ def table_exports(table, key, inventory_view=False):
         safe[col] = safe[col].map(lambda v: "'" + v if isinstance(v, str) and v.lstrip().startswith(('=', '+', '-', '@')) else v)
     tsv = safe.to_csv(sep='\t', index=False, lineterminator='\r\n')
     payload = base64.b64encode(tsv.encode('utf-8')).decode('ascii')
-    a, b = st.columns(2)
+    _, a, b, _ = st.columns([1, 2, 2, 1])
     with a:
-        components.html("""<button id="copy" style="padding:8px 14px;border:1px solid #aaa;border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit">Copy Table to Clipboard</button><span id="status" role="status" style="margin-left:8px;font:13px sans-serif"></span><textarea id="fallback" hidden style="width:95%;height:40px"></textarea><script>
+        components.html("""<div style="text-align:center"><button id="copy" style="padding:8px 14px;border:1px solid #aaa;border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit">Copy Table to Clipboard</button><span id="status" role="status" style="margin-left:8px;font:13px sans-serif"></span><textarea id="fallback" hidden style="width:95%;height:40px"></textarea></div><script>
         const text = new TextDecoder().decode(Uint8Array.from(atob('""" + payload + """'), c => c.charCodeAt(0)));
         document.getElementById('copy').onclick = async () => {
           const status = document.getElementById('status');
@@ -1095,14 +1095,14 @@ def priority_legend(inventory_view=False):
     legend = '<span style="background:#D9EAD3;color:#222;font-size:0.875em;padding:3px 8px">High · top 20%</span> &nbsp; <span style="background:#FFF4CC;color:#222;font-size:0.875em;padding:3px 8px">Medium · next 40%</span> &nbsp; <span style="background:#F2DADD;color:#222;font-size:0.875em;padding:3px 8px">Low · bottom 40%</span>'
     if inventory_view:
         legend += ' &nbsp; <span style="background:#DCE9F8;color:#222;font-size:0.875em;padding:3px 8px">Consolidated</span> &nbsp; <span style="background:#C5C7CA;color:#222;font-size:0.875em;padding:3px 8px">Merged</span>'
-    st.markdown('<div style="text-align:center;line-height:2">' + legend + '</div>', unsafe_allow_html=True)
+    st.markdown('<div style="text-align:center;line-height:2;padding-bottom:4px">' + legend + '</div>', unsafe_allow_html=True)
 
 
 def navigation_banner(body, destination, key):
     with st.container(key="banner_" + key):
         st.markdown('<div style="color:#245A91;font-size:1.15rem;line-height:1.6;text-align:center"><p style="margin:0 0 12px">' + body + '</p></div>', unsafe_allow_html=True)
         st.button(destination, key="link_" + key, on_click=lambda: st.session_state.update(navigation=destination), use_container_width=True)
-    st.markdown("""<style>[class*="st-key-banner_"] {background:#F0F6FC;padding:16px;border-radius:8px;} [class*="st-key-banner_show_editor"] {background:transparent!important;border:0!important;} [class*="st-key-link_"] button {background:transparent!important;border:0!important;color:#0066CC!important;min-height:0;padding:0;} [class*="st-key-link_"] button p {color:#0066CC!important;text-decoration:underline;font-weight:600;}</style>""", unsafe_allow_html=True)
+    st.markdown("""<style>[class*="st-key-banner_"] {background:#F0F6FC;padding:16px;border-radius:8px;} [class*="st-key-banner_show_editor"], [class*="st-key-banner_show_priorities"] {background:transparent!important;border:0!important;} [class*="st-key-link_"] button {background:transparent!important;border:0!important;color:#0066CC!important;min-height:0;padding:0;} [class*="st-key-link_"] button p {color:#0066CC!important;text-decoration:underline;font-weight:600;}</style>""", unsafe_allow_html=True)
 
 
 def show_editor(rows, state, dataset_id, weights):
@@ -1110,7 +1110,7 @@ def show_editor(rows, state, dataset_id, weights):
     editable_fields = {"Votes", "Business Impact", "Technical Complexity"}
     if admin:
         editable_fields.update({"Request Description", "Reason/ Rationale"})
-    navigation_banner('You can modify <b>Votes, Business Impact, and/or Technical Complexity</b> to determine how your changes affect enhancement request prioritization.</p><p style="margin:0">After making your changes, click <b>Save Changes &amp; Recalculate Priorities</b>. To view updated Priority Scores and rankings, navigate to:', 'Enhancement Request Priority (read-only)', 'show_editor')
+    navigation_banner('Here, you can modify <b>Votes, Business Impact, and/or Technical Complexity</b> to determine how your changes affect enhancement request prioritization!</p><p style="margin:0">After making your changes, click <b>Save Changes &amp; Recalculate Priorities</b>. To view updated Priority Scores and rankings, navigate to:', 'Enhancement Request Priority (read-only)', 'show_editor')
     if admin:
         st.caption("Administrators may also edit request description and rationale. Merged rows are read-only.")
     table = pd.DataFrame(rows)[REQUIRED_COLUMNS + ["Status"]].copy()
@@ -1136,9 +1136,14 @@ def show_editor(rows, state, dataset_id, weights):
         builder.configure_column(col, cellDataType="number", cellEditor="agNumberCellEditor", cellEditorParams={"precision":0, "min":0 if col == "Votes" else 1, **({} if col == "Votes" else {"max":5})})
     for col in ("Business Impact", "Technical Complexity"):
         builder.configure_column(col, cellDataType=False, cellEditor="agSelectCellEditor", cellEditorParams={"values":[1,2,3,4,5]}, singleClickEdit=True, valueFormatter=JsCode("function(p){return (p.value==null?'':String(p.value))+(p.data && p.data.Status!=='Merged'?'  ▾':'');}"))
+    for col in ("Votes", "Business Impact", "Technical Complexity"):
+        header_classes = ["inventory-editable-header"]
+        if col != "Votes":
+            header_classes.append("two-line-header")
+        builder.configure_column(col, headerClass=header_classes, cellClass="inventory-editable-cell")
     builder.configure_grid_options(stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
     priority_legend(True)
-    response = AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important", "text-overflow": "clip !important"}, ".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
+    response = AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".inventory-editable-header .ag-header-cell-text": {"color": "#245DA8 !important", "font-weight": "700 !important"}, ".inventory-editable-cell": {"color": "#245DA8 !important", "font-weight": "700 !important"}, ".inventory-editable-cell input, .inventory-editable-cell .ag-picker-field-display": {"color": "#245DA8 !important", "font-weight": "700 !important"}, ".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important", "text-overflow": "clip !important"}, ".ag-header-cell.two-line-header .ag-header-cell-text": {"white-space": "pre-line !important", "word-break": "normal !important", "overflow-wrap": "normal !important", "line-height": "1.15", "overflow": "visible !important", "text-overflow": "clip !important", "min-width": "0"}, ".ag-header-cell.two-line-header .ag-header-cell-label": {"white-space": "normal !important", "overflow": "visible !important", "align-items": "center"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
     edited = pd.DataFrame(response.data).copy() if response.data is not None else table.copy()
     reason = st.text_area("Reason for Changes (Optional)", key=f"inventory_reason_{editor_key}")
     saved = st.button("Save Changes & Recalculate Priorities", key=f"inventory_save_{editor_key}", type="primary", use_container_width=True)
@@ -1230,7 +1235,7 @@ def show_priorities(rows, weights):
         builder = GridOptionsBuilder.from_dataframe(table)
         format_grid(builder, table.columns)
         priority_legend()
-        AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important", "text-overflow": "clip !important"}, ".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
+        AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important", "text-overflow": "clip !important"}, ".ag-header-cell.two-line-header .ag-header-cell-text": {"white-space": "pre-line !important", "word-break": "normal !important", "overflow-wrap": "normal !important", "line-height": "1.15", "overflow": "visible !important", "text-overflow": "clip !important", "min-width": "0"}, ".ag-header-cell.two-line-header .ag-header-cell-label": {"white-space": "normal !important", "overflow": "visible !important", "align-items": "center"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
         table_exports(table, "enhancement_request_prioritization")
 
 
@@ -1612,7 +1617,8 @@ def show_executive_dashboard(rows, state):
         st.altair_chart(chart, use_container_width=True, key=chart_key, on_select=select_area, selection_mode="area_pick")
     if (st.session_state.get(drill_key) or (None,))[0] == "area":
         show_dashboard_drilldown(active, labels, ranked, groups, drill_key)
-    if st.button("Open Enhancement Request Priority",key="dashboard_overview", use_container_width=True):
+    st.markdown('<div style="height:12px;"></div>', unsafe_allow_html=True)
+    if st.button("Open Enhancement Request Priority",key="dashboard_overview", use_container_width=False):
         st.session_state["navigation"]='Enhancement Request Priority (read-only)'
         st.rerun()
 
@@ -1631,9 +1637,16 @@ if st.session_state.get("navigation") not in pages:
 st.markdown("""<style>
 .st-key-nav_0.st-key-nav_0 button {background:#D9EAD3 !important;}
 .st-key-nav_1.st-key-nav_1 button {background:#EDF5E9 !important;}
+ .st-key-dashboard_overview.st-key-dashboard_overview button {background:#EDF5E9 !important;}
 .st-key-nav_2.st-key-nav_2 button {background:#E8EDC5 !important;}
 .st-key-nav_3.st-key-nav_3 button {background:#A9C4E4 !important;}
  .st-key-dashboard_overview button, .st-key-return_workspace button {background:#D9EAD3 !important;color:#222 !important;font-weight:700;min-height:48px;}
+ .st-key-return_workspace, .st-key-dashboard_overview {width:100% !important;}
+ .st-key-return_workspace [data-testid="stButton"], .st-key-dashboard_overview [data-testid="stButton"], .st-key-return_workspace[data-testid="stButton"], .st-key-dashboard_overview[data-testid="stButton"] {display:flex !important;justify-content:center !important;width:100% !important;}
+ .st-key-return_workspace button, .st-key-dashboard_overview button {display:flex !important;border-radius:10px !important;padding:10px 24px !important;width:fit-content !important;max-width:100% !important;min-height:52px !important;margin-inline:auto !important;}
+ .st-key-return_workspace button p, .st-key-dashboard_overview button p {font-size:20px !important;font-weight:700 !important;text-align:center !important;}
+ [class*="st-key-export_enhancement_request_"] {display:flex !important;justify-content:center !important;}
+ [class*="st-key-export_enhancement_request_"] button {margin-inline:auto !important;}
 [class*="st-key-inventory_save_"] button {background:#F0F6FC !important;color:#245A91 !important;border:1px solid #D5E3F0 !important;min-height:48px;}
 [class*="st-key-inventory_save_"] button p {color:#245A91 !important;font-size:1.15rem !important;font-weight:700 !important;}
 </style>""", unsafe_allow_html=True)
@@ -1664,7 +1677,7 @@ page = st.session_state["navigation"]
 st.divider()
 if page == "Visitor Analytics":
     show_visitor_analytics()
-    if st.button("Return to Enhancement Request Priority", key="return_workspace", use_container_width=True):
+    if st.button("Return to Enhancement Request Priority", key="return_workspace", use_container_width=False):
         st.session_state["navigation"] = 'Enhancement Request Priority (read-only)'
         st.rerun()
     st.stop()
@@ -1742,7 +1755,9 @@ try:
     elif page == "Add New Enhancement Request":
         visitor_requests(df,state,dataset_id)
     elif page == "Duplicate Request Handling":
-        st.subheader("Duplicate Enhancement Request Summary")
+        st.markdown('<style>[data-testid="stMain"] [data-testid="stButton"] button, [data-testid="stMain"] [data-testid="stButton"] button p {font-weight:700 !important;}</style>', unsafe_allow_html=True)
+        st.markdown('<h2 style="text-align:center;font-size:32px;font-weight:700;color:#17365D;margin:0 0 24px">Duplicate Request Handling</h2>', unsafe_allow_html=True)
+        st.markdown('<h3 style="text-align:center;font-size:26px;font-weight:700;margin:0 0 18px">Summary</h3>', unsafe_allow_html=True)
         consolidated = state["consolidated"]
         merged = {rid for row in consolidated.values() for rid in row["Source IDs"]}
         pending = sum(state["decisions"].get(n, "Pending") in ("Pending", "Potential Duplicate")
@@ -1752,10 +1767,9 @@ try:
                    ("Original Requests Merged", len(merged), "merged-source-requests"),
                    ("Consolidated Requests Created", len(consolidated), "consolidation-history"),
                    ("Outstanding Duplicate Groups", pending, "outstanding-duplicate-groups")]
-        for col, (label, value, anchor) in zip(st.columns(4), metrics):
-            col.metric(label, value)
-            col.markdown(f"[View details ↓](#{anchor})")
-        st.caption(f"{len(merged)} original requests consolidated into {len(consolidated)} requirements; {pending} outstanding eligible duplicate group(s).")
+        metric_html = ''.join(f'<div><div style="font-size:20px;font-weight:700;line-height:1.3;min-height:52px">{label}</div><div style="font-size:22px;font-weight:700;color:#17365D;margin:8px 0">{value}</div><a href="#{anchor}" style="font-size:15px;font-weight:700;color:#24578A;text-decoration:underline">View details ↓</a></div>' for label, value, anchor in metrics)
+        st.markdown('<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;width:80%;margin:0 auto 18px;text-align:center">' + metric_html + '</div>', unsafe_allow_html=True)
+        st.markdown(f'<p style="text-align:center;font-size:14px;color:#526777">{len(merged)} original requests consolidated into {len(consolidated)} requirements; {pending} outstanding eligible duplicate group(s).</p>', unsafe_allow_html=True)
         show_duplicates(df,state,dataset_id)
         st.subheader("Original Requests Merged", anchor="merged-source-requests")
         if merged:
@@ -1778,7 +1792,7 @@ try:
     elif page == "Feedback Management" and is_admin():
         show_feedback_management()
     if page not in ('Enhancement Request Priority (read-only)', "Executive Dashboard"):
-        if st.button("Return to Enhancement Request Priority", key="return_workspace", use_container_width=True):
+        if st.button("Return to Enhancement Request Priority", key="return_workspace", use_container_width=False):
             st.session_state["navigation"] = 'Enhancement Request Priority (read-only)'
             st.rerun()
     if is_admin():

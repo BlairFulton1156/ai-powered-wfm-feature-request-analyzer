@@ -1400,12 +1400,6 @@ def show_executive_dashboard(rows, state):
     for col, (label, value) in zip(st.columns(4), [("Active Enhancement Requests",len(active)), ("Customers Represented",len(customers)), ("Approved Consolidations",len(state["consolidated"])), ("High-Priority Requests",sum(r["Priority Band"]=="High" for r in ranked))]):
         col.metric(label, value)
     st.caption(f"{len(ranked)} of {len(active)} active requests ranked. Scores reflect current prioritization weights.")
-    st.markdown('<h3 style="text-align:center;">Priority Distribution</h3>', unsafe_allow_html=True)
-    bands = ["High", "Medium", "Low", "Unranked"]
-    counts = [sum(r["Priority Band"]==b for r in ranked) for b in bands[:3]] + [len(active)-len(ranked)]
-    for band, count, color in zip(bands, counts, ["#D9EAD3", "#FFF4CC", "#F2DADD", "#E5E7EB"]):
-        st.markdown(f'<div style="max-width:320px;margin:0 auto 6px;background:{color};color:#222;padding:6px 16px;border-radius:6px;display:flex;justify-content:space-between;align-items:center"><b>{band}</b><span style="font-size:22px;font-weight:600">{count}</span></div>', unsafe_allow_html=True)
-    st.markdown('<div style="height:25px;"></div>', unsafe_allow_html=True)
     drill_key = "dashboard_drill_" + dataset_id
     labels = [state["analysis"].get(r["Request ID"], {}).get("functional_area") for r in active]
     groups = show_matrix(rows, ranked, drill_key)

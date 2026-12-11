@@ -25,6 +25,18 @@ st.set_page_config(
     layout="wide"
 )
 
+# Global sky backdrop, embedded to keep deployment self-contained.
+st.markdown("""<style>
+[data-testid="stAppViewContainer"] {
+    background-image: linear-gradient(rgba(255,255,255,0.68), rgba(255,255,255,0.68)), url("data:image/webp;base64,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");
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-attachment: fixed;
+}
+[data-testid="stHeader"], [data-testid="stMain"] {background: transparent;}
+</style>""", unsafe_allow_html=True)
+
 st.markdown("<style>[data-testid='stMainBlockContainer'] {max-width: 100%; padding-left: 1rem; padding-right: 1rem; padding-top: 3.25rem;}</style>", unsafe_allow_html=True)
 st.markdown('<h1 style="text-align:center; margin-top:0; padding-top:0; font-size:2.33rem; color:#142D4E;">AI-Powered WFM Enhancement Request Prioritization</h1>', unsafe_allow_html=True)
 REQUIRED_COLUMNS = [
@@ -41,6 +53,14 @@ REQUIRED_COLUMNS = [
 
 DB_PATH = Path.home() / ".wfm-request-analyzer" / "backlog.sqlite3"
 
+
+
+def readable_dataframe(data, **kwargs):
+    config = dict(kwargs.pop("column_config", {}) or {})
+    for name in data.columns:
+        if name not in config:
+            config[name] = st.column_config.Column(width=max(100, len(str(name)) * 10 + 42))
+    return st.dataframe(data, column_config=config, **kwargs)
 
 def is_admin():
     return bool(os.environ.get("WFM_ADMIN_PASSWORD")) and time.time() < st.session_state.get("admin_until", 0)
@@ -166,11 +186,10 @@ def analytics_event(event, response=None):
 
 @st.fragment(run_every="30s")
 def show_visitor_analytics():
-    st.markdown('<h3 style="text-align:center; font-size:1.42rem;">Visitor Analytics</h3>', unsafe_allow_html=True)
+    st.markdown('<h3 style="text-align:center; font-size:30px;font-weight:700;">Visitor Analytics</h3>', unsafe_allow_html=True)
     st.caption("Usage since analytics was enabled. Sessions are not unique individuals. Duration measures time between recorded interactions, not continuous attention.")
     with closing(connect_db()) as conn:
         current_sid = analytics_session(conn)
-        recorded = conn.execute("SELECT last_seen FROM analytics_sessions WHERE id=?", (current_sid,)).fetchone()
         sessions = pd.read_sql_query("SELECT * FROM analytics_sessions ORDER BY julianday(last_seen) DESC, julianday(first_seen) DESC, id",conn)
         events = pd.read_sql_query("SELECT * FROM analytics_events",conn)
     visitors = sessions[sessions.role == "Visitor"].copy()
@@ -181,38 +200,57 @@ def show_visitor_analytics():
         seconds = max(0, int(seconds))
         minutes, seconds = divmod(seconds, 60)
         return f"{minutes}m {seconds:02d}s"
-    st.markdown("<style>[data-testid='stMetricLabel'] p {font-size: 1.1rem; font-weight: 600;} [data-testid='stMetricValue'] {font-size: 2.1rem;}</style>", unsafe_allow_html=True)
+    def centered_metric(col, label, value):
+        from html import escape
+        col.markdown(
+            f'<div style="text-align:center;font-size:1.1rem;font-weight:600;">{escape(str(label))}</div>'
+            f'<div style="text-align:center;font-size:calc(2.1rem - 2pt);font-weight:400;">{escape(str(value))}</div>',
+            unsafe_allow_html=True,
+        )
     countries = visitors.country.dropna().astype(str).str.strip()
     countries = countries[countries.ne("")]
-    for col,(label,value) in zip(st.columns(4),[("Visitor Sessions",len(visitors)),("Countries Represented",countries.nunique() if len(countries) else "Unavailable"),("Average Visit Duration",duration_label(duration.mean()) if len(duration) else "0m 00s"),("API Responses",len(api))]):
-        col.metric(label,value)
+    from html import escape
+    visitor_metrics = [("Visitor Sessions", len(visitors)),
+                       ("Countries Represented", countries.nunique() if len(countries) else "Unavailable"),
+                       ("Average Visit Duration", duration_label(duration.mean()) if len(duration) else "0m 00s"),
+                       ("API Responses", len(api))]
+    cells = []
+    for i, (label, value) in enumerate(visitor_metrics):
+        borders = ("border-right:4px solid #000000;" if i % 2 == 0 else "") + ("border-bottom:4px solid #000000;" if i < 2 else "")
+        cells.append(
+            f'<div style="{borders}padding:16px 8px 20px;text-align:center;min-width:0;">'
+            f'<div style="font-size:21px;font-weight:600;">{escape(str(label))}</div>'
+            f'<div style="font-size:20px;font-weight:700;color:#17365D;margin-top:22px;">{escape(str(value))}</div></div>'
+        )
+    st.markdown('<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));'
+                'border:4px solid #000000;border-radius:16px;overflow:hidden;background:#E4E8DF;color:#222;'
+                'max-width:760px;margin:0 auto 16px;box-sizing:border-box;">'
+                + ''.join(cells) + '</div>', unsafe_allow_html=True)
     st.subheader("Geographic Representation")
     counts = countries.value_counts()
     if counts.empty:
         st.info("Geographic information is not yet available for display.")
     else:
-        st.dataframe(counts.rename_axis("Country").reset_index(name="Visitor Sessions"),hide_index=True)
-    st.info(f"Analytics build: consolidated evening update · Current session: {current_sid} · Latest activity: {datetime.now(ZoneInfo('America/Los_Angeles')).strftime('%b %d, %Y, %I:%M:%S %p %Z')} · Environment: {'Local' if os.name == 'nt' else 'Server'}")
-    if os.name == "nt":
-        st.caption(f"Local analytics database: {DB_PATH}")
-    st.caption(f"Current session committed timestamp (UTC): {recorded[0] if recorded else 'Missing'}")
-    st.caption(f"Stored sessions: {len(sessions)} · Latest recorded activity (PT): {display_pacific_timestamps(pd.DataFrame({'Date and Time (UTC)': [sessions.last_seen.max()]})).iloc[0,0]}")
+        st.dataframe(counts.rename_axis("Country").reset_index(name="Visitor Sessions"),
+                     hide_index=True, width=320, use_container_width=False,
+                     column_config={"Country": st.column_config.TextColumn(width=110),
+                                    "Visitor Sessions": st.column_config.NumberColumn(width=180, format="%d")})
     if current_sid not in set(sessions.id):
         st.error("Current session was not found in the analytics database.")
     st.button("Refresh Session Analytics", key="refresh_session_analytics")
     current = sessions.loc[sessions.id.eq(current_sid)]
     if not current.empty:
-        st.markdown("**Current session — verified database record**")
+        st.markdown("**Current Session**")
         current_display = current[["role", "first_seen", "last_seen", "country", "city"]].copy().reset_index(drop=True)
         for field in ("first_seen", "last_seen"):
             current_display[field] = display_pacific_timestamps(current_display[[field]].rename(columns={field: "Date and Time (UTC)"})).iloc[:, 0]
-        st.dataframe(current_display.rename(columns={"role":"Role", "first_seen":"First Visit (PT)", "last_seen":"Last Activity (PT)", "country":"Country", "city":"City"}).fillna("Unavailable"), hide_index=True)
+        readable_dataframe(current_display.rename(columns={"role":"Role", "first_seen":"First Visit (PT)", "last_seen":"Last Activity (PT)", "country":"Country", "city":"City"}).fillna("Unavailable"), hide_index=True)
     show_session_details(sessions, events)
     if is_admin():
         show_api_expenditure(sessions, events)
     st.subheader("API Consumption")
     for col,(label,value) in zip(st.columns(3),[("Input Tokens",int(api.input_tokens.sum())),("Output Tokens",int(api.output_tokens.sum())),("Total Tokens",int(api.input_tokens.sum()+api.output_tokens.sum()))]):
-        col.metric(label,f"{value:,}")
+        centered_metric(col, label, f"{value:,}")
     st.subheader("Application Engagement")
     import altair as alt
     names = ["AI analysis","Duplicate detection","Request submitted","Request modified","Consolidation approved","Excel export requested","Feedback submitted"]
@@ -228,7 +266,6 @@ def show_visitor_analytics():
 def show_session_details(sessions, events):
     admin = is_admin()
     st.subheader("Visitor Session Details")
-    st.caption("Session activity, approximate locations and network organizations are visible publicly. Geographic fields are optional, approximate and browser-reported. Raw IP addresses are not collected.")
     detail = sessions.assign(_sort=pd.to_datetime(sessions.last_seen,utc=True,format="mixed")).sort_values("_sort",ascending=False,kind="stable").drop(columns="_sort")
     detail = detail[["country","city","ip","network","id","role","first_seen","last_seen"]].reset_index(drop=True)
     detail["Visit Duration"] = (pd.to_datetime(detail.last_seen,utc=True,format="mixed")-pd.to_datetime(detail.first_seen,utc=True,format="mixed")).dt.total_seconds().clip(lower=0).map(lambda v: f"{int(v)//60}m {int(v)%60:02d}s")
@@ -243,12 +280,17 @@ def show_session_details(sessions, events):
         detail[field] = detail[field].replace("", "Unavailable")
     detail = detail.rename(columns={"country":"Country","city":"City","ip":"IP Address","network":"Network Organization","id":"Session","role":"Role","first_seen":"First Visit (PT)","last_seen":"Last Activity (PT)","input_tokens":"Input Tokens","output_tokens":"Output Tokens","cached_tokens":"Cached Tokens"})
     if not admin:
-        detail = detail.drop(columns="IP Address")
-    st.caption("Sorted by Last Activity (PT), newest first. First Visit (PT) remains unchanged when an existing session returns. Scroll within the table for older sessions.")
-    st.markdown(f"**Latest recorded session activity: {detail.iloc[0]['Last Activity (PT)']}** · Session {detail.iloc[0]['Session']}")
+        detail = detail.drop(columns=["IP Address", "Network Organization", "Session"])
+    st.markdown(f"**Latest recorded session activity: {detail.iloc[0]['Last Activity (PT)']}**")
     detail = detail[["Last Activity (PT)", "First Visit (PT)"] + [c for c in detail.columns if c not in ("Last Activity (PT)", "First Visit (PT)")]]
-    st.table(detail.head(3))
-    st.dataframe(detail,hide_index=True,height=min(850, 40+35*len(detail)),key="session_details_v5",column_config={name:st.column_config.NumberColumn(name,format="%,d") for name in ("Input Tokens","Output Tokens","Cached Tokens")})
+    builder = GridOptionsBuilder.from_dataframe(detail)
+    builder.configure_default_column(editable=False, sortable=True, resizable=True, filter=False, suppressMovable=True)
+    for name in detail.columns:
+        builder.configure_column(name, width=max(100, len(name) * 10 + 42))
+    for name in ("Input Tokens", "Output Tokens", "Cached Tokens"):
+        builder.configure_column(name, valueFormatter=JsCode("function(p) { return Number(p.value || 0).toLocaleString('en-US'); }"))
+    builder.configure_grid_options(rowHeight=35, headerHeight=40, suppressRowClickSelection=True)
+    AgGrid(detail, gridOptions=builder.build(), custom_css={".ag-header": {"background-color": "#f4f4f4 !important"}, ".ag-header-cell-text": {"font-weight": "700 !important"}}, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=min(850, 40+35*len(detail)), fit_columns_on_grid_load=False, key="session_details_v6")
     safe_export = detail.copy()
     for column in safe_export.columns:
         safe_export[column] = safe_export[column].map(lambda v: "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v)
@@ -273,7 +315,7 @@ def show_api_expenditure(sessions, events):
         st.metric("Estimated priced usage",f"${sum(c for _,c in priced):.4f}" if priced else "Not configured")
         st.caption(f"Priced responses: {len(priced)} of {int(events.event.isin(['AI analysis','Duplicate detection']).sum())}. Estimates are not billing records.")
         if priced:
-            st.dataframe(pd.DataFrame(priced,columns=["Session","Estimated USD"]).groupby("Session",as_index=False).sum(),hide_index=True)
+            readable_dataframe(pd.DataFrame(priced,columns=["Session","Estimated USD"]).groupby("Session",as_index=False).sum(),hide_index=True)
     except (ValueError,TypeError,KeyError):
         st.warning("API pricing configuration is invalid.")
 
@@ -362,7 +404,7 @@ def show_feedback_management():
     if table.empty:
         st.info("No feedback submitted yet.")
     else:
-        st.dataframe(table, hide_index=True, use_container_width=True)
+        readable_dataframe(table, hide_index=True, use_container_width=True)
 
 
 
@@ -419,7 +461,7 @@ def show_audit(dataset_id):
     if table.empty:
         st.info("No audit events recorded yet.")
     else:
-        st.dataframe(table,hide_index=True,use_container_width=True)
+        readable_dataframe(table,hide_index=True,use_container_width=True)
         st.caption("Showing up to 1,000 most recent events.")
 
 
@@ -787,7 +829,7 @@ def show_duplicates(df, state, dataset_id):
     st.subheader("Potential Duplicate Enhancement Requests", anchor="outstanding-duplicate-groups")
     merged_ids = {rid for row in state["consolidated"].values() for rid in row["Source IDs"]}
     positions = [i for i, rid in enumerate(df["Request ID"]) if rid not in merged_ids]
-    st.caption("Detection compares active original requests. Approved consolidations remain available for review and undo; nested consolidation is not supported.")
+    st.caption("Detection compares active original requests. Approved request consolidations remain available for review and undo; nested consolidation is not supported.")
     label = "Detect Potential Duplicate Requests" if state["groups"] is None else "Re-run Potential Duplicate Detection"
     if st.button(label, disabled=not 2 <= len(positions) <= 50):
         try:
@@ -820,7 +862,7 @@ def show_duplicates(df, state, dataset_id):
         decision = state["decisions"].get(n, "Pending")
         prefix = f"{dataset_id}_{n}"
         with st.expander(f"Group {n} — {group['confidence']} confidence — {decision}", expanded=True):
-            st.dataframe(pd.DataFrame(members)[["Request ID", "Customer", "Customer Tier", "Votes", "Request Description"]], hide_index=True)
+            readable_dataframe(pd.DataFrame(members)[["Request ID", "Customer", "Customer Tier", "Votes", "Request Description"]], hide_index=True)
             st.write(f"Combined votes: {sum(int(r['Votes']) for r in members)} | Highest Customer Tier: {max(int(r['Customer Tier']) for r in members)}")
             st.text(group["rationale"])
             if decision in state["consolidated"]:
@@ -909,7 +951,7 @@ def show_analysis(rows, state, dataset_id):
             st.rerun()
         history=[x for x in state["history"] if x["Request ID"]==rid]
         if history:
-            st.dataframe(pd.DataFrame(history),hide_index=True)
+            readable_dataframe(pd.DataFrame(history),hide_index=True)
 
 
 def ranked_requests(rows, weights):
@@ -939,12 +981,12 @@ def ranked_requests(rows, weights):
 
 def format_grid(builder, columns, inventory_view=False):
     builder.configure_default_column(sortable=True, filter=True, resizable=True, editable=False,
-                                     minWidth=48, wrapHeaderText=True, autoHeaderHeight=False,
+                                     minWidth=48, wrapHeaderText=True, autoHeaderHeight=True,
                                      cellStyle={"lineHeight":"1.45", "paddingTop":"6px", "paddingBottom":"6px"})
-    widths = {"Request ID":145,"Customer":145,"Customer Tier":90,"Votes":65,
-              "Business Impact":95,"Technical Complexity":120,"Request Description":280,
-              "Reason/ Rationale":280,"Status":100,"Source IDs":145,"Rank":75,
-              "Priority Score":90,"Priority Band":100}
+    widths = {"Request ID":165,"Customer":155,"Customer Tier":125,"Votes":100,
+              "Business Impact":135,"Technical Complexity":155,"Request Description":280,
+              "Reason/ Rationale":280,"Status":115,"Source IDs":145,"Rank":100,
+              "Priority Score":125,"Priority Band":125}
     for col in columns:
         width = widths.get(col, 150)
         opts = {"width": width, "minWidth": width, "suppressSizeToFit": True}
@@ -976,7 +1018,7 @@ def format_grid(builder, columns, inventory_view=False):
             opts["valueFormatter"] = JsCode("function(p){return p.value == null ? '' : Number(p.value).toFixed(2);}")
         builder.configure_column(col, **opts)
     lifecycle = "if(p.data.Status==='Merged') return {backgroundColor:'#C5C7CA',color:'#333333'}; if(p.data.Status==='Consolidated') return {backgroundColor:'#DCE9F8',color:'#163653'};" if inventory_view else ""
-    builder.configure_grid_options(getRowStyle=JsCode("function(p){" + lifecycle + "var colors={High:'#D9EAD3',Medium:'#FFF4CC',Low:'#F2DADD'}; var c=colors[p.data['Priority Band']]; return c ? {backgroundColor:c,color:'#222222'} : null;}"), suppressColumnVirtualisation=True, headerHeight=56)
+    builder.configure_grid_options(getRowStyle=JsCode("function(p){" + lifecycle + "var colors={High:'#D9EAD3',Medium:'#FFF4CC',Low:'#F2DADD'}; var c=colors[p.data['Priority Band']]; return c ? {backgroundColor:c,color:'#222222'} : null;}"), suppressColumnVirtualisation=True, headerHeight=64)
 
 
 def excel_export(table, sheet_name, inventory_view=False):
@@ -1046,8 +1088,7 @@ def table_exports(table, key, inventory_view=False):
         };
         </script>""", height=95)
     with b:
-        st.download_button('Export to Excel', data=excel_export(table, 'Inventory' if inventory_view else 'Prioritization', inventory_view), file_name=f'{key}.xlsx', mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', key=f'export_{key}', on_click=lambda: analytics_event('Excel export requested'))
-    st.caption('Exports include all saved rows in this table, regardless of grid filters or unsaved edits.')
+        st.download_button('Export All Saved Requests to Excel', data=excel_export(table, 'Inventory' if inventory_view else 'Prioritization', inventory_view), file_name=f'{key}.xlsx', mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', key=f'export_{key}', on_click=lambda: analytics_event('Excel export requested'))
 
 
 def priority_legend(inventory_view=False):
@@ -1061,16 +1102,15 @@ def navigation_banner(body, destination, key):
     with st.container(key="banner_" + key):
         st.markdown('<div style="color:#245A91;font-size:1.15rem;line-height:1.6;text-align:center"><p style="margin:0 0 12px">' + body + '</p></div>', unsafe_allow_html=True)
         st.button(destination, key="link_" + key, on_click=lambda: st.session_state.update(navigation=destination), use_container_width=True)
-    st.markdown("""<style>[class*="st-key-banner_"] {background:#F0F6FC;padding:16px;border-radius:8px;} [class*="st-key-link_"] button {background:transparent!important;border:0!important;color:#0066CC!important;min-height:0;padding:0;} [class*="st-key-link_"] button p {color:#0066CC!important;text-decoration:underline;font-weight:600;}</style>""", unsafe_allow_html=True)
+    st.markdown("""<style>[class*="st-key-banner_"] {background:#F0F6FC;padding:16px;border-radius:8px;} [class*="st-key-banner_show_editor"] {background:transparent!important;border:0!important;} [class*="st-key-link_"] button {background:transparent!important;border:0!important;color:#0066CC!important;min-height:0;padding:0;} [class*="st-key-link_"] button p {color:#0066CC!important;text-decoration:underline;font-weight:600;}</style>""", unsafe_allow_html=True)
 
 
 def show_editor(rows, state, dataset_id, weights):
-    st.markdown('<h3 style="text-align:center">Enhancement Request Inventory</h3>', unsafe_allow_html=True)
     admin = is_admin()
     editable_fields = {"Votes", "Business Impact", "Technical Complexity"}
     if admin:
         editable_fields.update({"Request Description", "Reason/ Rationale"})
-    navigation_banner('You can modify <b>Votes, Business Impact, and/or Technical Complexity</b> to determine how your changes affect enhancement request prioritization.</p><p style="margin:0">After making your changes, click <b>Save Changes &amp; Recalculate Priorities</b>. To view updated Priority Scores and rankings, navigate to:', 'Enhancement Request Prioritization (Read-Only)', 'show_editor')
+    navigation_banner('You can modify <b>Votes, Business Impact, and/or Technical Complexity</b> to determine how your changes affect enhancement request prioritization.</p><p style="margin:0">After making your changes, click <b>Save Changes &amp; Recalculate Priorities</b>. To view updated Priority Scores and rankings, navigate to:', 'Enhancement Request Priority (read-only)', 'show_editor')
     if admin:
         st.caption("Administrators may also edit request description and rationale. Merged rows are read-only.")
     table = pd.DataFrame(rows)[REQUIRED_COLUMNS + ["Status"]].copy()
@@ -1098,7 +1138,7 @@ def show_editor(rows, state, dataset_id, weights):
         builder.configure_column(col, cellDataType=False, cellEditor="agSelectCellEditor", cellEditorParams={"values":[1,2,3,4,5]}, singleClickEdit=True, valueFormatter=JsCode("function(p){return (p.value==null?'':String(p.value))+(p.data && p.data.Status!=='Merged'?'  ▾':'');}"))
     builder.configure_grid_options(stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
     priority_legend(True)
-    response = AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
+    response = AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important", "text-overflow": "clip !important"}, ".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
     edited = pd.DataFrame(response.data).copy() if response.data is not None else table.copy()
     reason = st.text_area("Reason for Changes (Optional)", key=f"inventory_reason_{editor_key}")
     saved = st.button("Save Changes & Recalculate Priorities", key=f"inventory_save_{editor_key}", type="primary", use_container_width=True)
@@ -1178,14 +1218,11 @@ def show_editor(rows, state, dataset_id, weights):
 
 
 def show_priorities(rows, weights):
-    st.markdown('<h3 style="text-align:center">Enhancement Request Prioritization</h3>', unsafe_allow_html=True)
-    navigation_banner('<b>This read-only table serves as the master list for enhancement request prioritization.</b></p><p style="margin:0">To determine how changes to <b>Votes, Business Impact, and/or Technical Complexity</b> affect Priority Scores, navigate to:', 'Enhancement Request Inventory (Editable)', 'show_priorities')
     if sum(weights)!=100:
         st.warning("Weights must total 100%.")
         return
     ranked, maximum = ranked_requests(rows, weights)
     active = [r for r in rows if r["Status"] != "Merged"]
-    st.caption(f"{len(ranked)} of {len(active)} active requests ranked. Votes normalized against active maximum ({maximum}). High: top 20%; Medium: next 40%; Low: remaining 40%. Equal scores share a band. Bold, darker Request ID cells identify consolidated requests.")
     if not ranked:
         st.info("Analyze requests or enter both ratings in the inventory to calculate priorities.")
     if ranked:
@@ -1193,7 +1230,7 @@ def show_priorities(rows, weights):
         builder = GridOptionsBuilder.from_dataframe(table)
         format_grid(builder, table.columns)
         priority_legend()
-        AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
+        AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important", "text-overflow": "clip !important"}, ".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=520, fit_columns_on_grid_load=False, key="priority_" + hashlib.sha256(table.to_json().encode()).hexdigest())
         table_exports(table, "enhancement_request_prioritization")
 
 
@@ -1346,7 +1383,6 @@ def show_matrix(rows, ranked, drill_key):
     total = sum(map(len,groups))
     component = components.declare_component("request_matrix", path=str(Path(__file__).resolve().parent / "matrix_component"))
     selected = component(counts=[len(g) for g in groups], key=drill_key+"_matrix_"+str(st.session_state.get(drill_key+"_matrix_revision",0)), default=None)
-    st.caption(f"{total} classified; {unclassified} awaiting ratings. Matrix weights: Business Impact 32.5%, Votes 32.5%, Technical Complexity 35%. High value starts at 25 of 65 weighted points; Complexity 1–2 low, 4–5 high; rating 3 is treated as low relative effort when votes reach 55% of the active maximum for high-value requests, or 50% for lower-value requests. This demand-adjusted rule does not change engineering ratings. Votes normalized to active backlog maximum.")
     if type(selected) is int and 0 <= selected < 4:
         selection = ("quadrant", selected)
         if st.session_state.get(drill_key) != selection:
@@ -1356,27 +1392,112 @@ def show_matrix(rows, ranked, drill_key):
     return groups
 
 
-def show_dashboard_drilldown(active, labels, ranked, groups, drill_key):
+def show_dashboard_drilldown(active, labels, ranked, groups, drill_key, all_rows=None):
     selection = st.session_state.get(drill_key)
     if selection is None:
         return
     def clear_selection():
         st.session_state.pop(drill_key, None)
-        for suffix in ("_area_revision", "_matrix_revision"):
+        st.session_state.pop(drill_key + "_selected_customer", None)
+        for suffix in ("_area_revision", "_matrix_revision", "_customer_revision"):
             st.session_state[drill_key+suffix] = st.session_state.get(drill_key+suffix,0)+1
     kind, selected = selection
     if kind == "quadrant":
         heading, _, heading_color = MATRIX_QUADRANTS[selected]
         matching = groups[selected]
+    elif kind == "metric":
+        heading, heading_color = selected, "#EDF4FA"
+        matching = {"Active Enhancement Requests": active, "Customers Represented": active, "Approved Duplicate Request Consolidations": [r for r in active if r["Status"] == "Consolidated"], "High-Priority Requests": [r for r in ranked if r["Priority Band"] == "High"]}[selected]
+    elif kind == "priority":
+        heading = f"{selected} Priority Requests" if selected != "Unranked" else "Unranked Requests"
+        heading_color = {"High":"#D9EAD3", "Medium":"#FFF4CC", "Low":"#F2DADD", "Unranked":"#E5E7EB"}[selected]
+        ranked_ids = {r["Request ID"] for r in ranked}
+        matching = [r for r in active if r["Request ID"] not in ranked_ids] if selected == "Unranked" else [r for r in ranked if r["Priority Band"] == selected]
     else:
         heading, heading_color = selected, "#EDF4FA"
         matching = [r for r, label in zip(active, labels) if label and standardized_area(label) == selected]
+    if kind in ("priority", "quadrant", "area", "metric"):
+        st.markdown('<div style="height:45px;"></div>', unsafe_allow_html=True)
+    heading_spacing = "margin:0; padding:0 0 6px 0;" if kind in ("priority", "quadrant", "area", "metric") else ""
     st.markdown(
-        f'<h3 style="text-align:center;"><span style="display:inline-block; background-color:{heading_color}; color:#000000; border:2px solid #000000; border-radius:8px; padding:4px 12px; font-weight:700;">{heading}</span></h3>',
+        f'<h3 style="text-align:center;{heading_spacing}"><span style="display:inline-block; background-color:{heading_color}; color:#000000; border:2px solid #000000; border-radius:8px; padding:4px 12px; font-weight:700;">{heading}</span></h3>',
         unsafe_allow_html=True,
     )
-    st.caption(f"{len(matching)} matching enhancement requests")
-    st.button("Clear Selection", key=drill_key+"_clear", on_click=clear_selection)
+    def selection_controls():
+        st.caption(f"{len(matching)} matching enhancement requests")
+        st.button("Clear Selection", key=drill_key+"_clear", on_click=clear_selection)
+    if kind not in ("priority", "quadrant", "area", "metric") or (not matching and not (kind == "metric" and selected == "Customers Represented")):
+        selection_controls()
+    if kind == "metric" and selected == "Customers Represented":
+        originals = [r for r in (all_rows or active) if r["Status"] != "Consolidated"]
+        customer_table = pd.DataFrame(originals, columns=["Customer", "Customer Tier", "Request ID"])
+        if not customer_table.empty:
+            customer_table["_customer"] = customer_table["Customer"].astype(str).str.strip().str.casefold()
+            customer_table = customer_table.groupby("_customer", sort=True).agg(
+                Customer=("Customer", "first"),
+                **{"Customer Tier": ("Customer Tier", "max"), "Number of Requests": ("Request ID", "count")}
+            ).reset_index(drop=True)
+        customer_table = customer_table.reindex(columns=["Customer", "Customer Tier", "Number of Requests"])
+        builder = GridOptionsBuilder.from_dataframe(customer_table)
+        builder.configure_default_column(sortable=True, filter=True, resizable=True, editable=False, wrapHeaderText=True)
+        builder.configure_column("Customer", flex=3, minWidth=220, wrapText=True, autoHeight=True)
+        builder.configure_column("Customer Tier", flex=1, minWidth=135, cellStyle={"textAlign": "center"}, headerClass="customer-count-header")
+        builder.configure_column("Number of Requests", flex=1, minWidth=155, headerClass="customer-count-header", cellStyle={"textAlign": "center"}, cellRenderer=JsCode("""class RequestLink {
+            init(p) {
+                this.e = document.createElement('button');
+                this.e.type = 'button'; this.e.textContent = String(p.value);
+                this.e.style.cssText = 'border:0;background:transparent;color:#245A91;text-decoration:underline;cursor:pointer;font:inherit;padding:0;';
+                this.e.setAttribute('aria-label', 'View requests for ' + p.data.Customer);
+                this.e.addEventListener('click', () => {p.node.setSelected(true, true);});
+            }
+            getGui() {return this.e;}
+        }"""))
+        builder.configure_selection("single", use_checkbox=False, suppressRowClickSelection=True)
+        builder.configure_grid_options(headerHeight=56, rowHeight=38, suppressRowClickSelection=True,
+            onCellClicked=JsCode("""function(p) {
+                if (p.colDef.field === 'Number of Requests') p.node.setSelected(true, true);
+            }"""))
+        revision_key = drill_key + "_customer_revision"
+        _, center, _ = st.columns([1, 3, 1])
+        with center:
+            response = AgGrid(customer_table, gridOptions=builder.build(), custom_css={
+                ".ag-header-cell-text": {"font-size": "18px !important", "font-weight": "700 !important", "white-space": "normal !important"},
+                ".ag-cell": {"font-size": "16px !important", "font-weight": "600 !important"},
+                ".customer-count-header .ag-header-cell-label": {"justify-content": "center"},
+            }, update_mode=GridUpdateMode.SELECTION_CHANGED, update_on=["cellClicked"], allow_unsafe_jscode=True, enable_enterprise_modules=False,
+                height=min(460, 60 + 38 * len(customer_table)), fit_columns_on_grid_load=False,
+                key=drill_key + "_customer_grid_" + str(st.session_state.get(revision_key, 0)))
+        st.caption(f"{len(customer_table)} customers represented")
+        selected_rows = response.selected_rows
+        if isinstance(selected_rows, pd.DataFrame):
+            selected_rows = selected_rows.to_dict("records")
+        customer_key = drill_key + "_selected_customer"
+        if selected_rows:
+            st.session_state[customer_key] = str(selected_rows[0]["Customer"])
+        name = st.session_state.get(customer_key)
+        if name:
+            customer_rows = [r for r in originals if str(r["Customer"]).strip().casefold() == name.strip().casefold()]
+            st.subheader(f"Enhancement Requests — {name}")
+            ranks = {r["Request ID"]: r for r in ranked}
+            records = [ranks.get(r["Request ID"], r) for r in customer_rows]
+            columns = ["Rank", "Priority Score"] + REQUIRED_COLUMNS + ["Status", "Priority Band"]
+            detail = pd.DataFrame(records).reindex(columns=columns).sort_values("Rank", na_position="last")
+            detail_builder = GridOptionsBuilder.from_dataframe(detail)
+            format_grid(detail_builder, detail.columns)
+            AgGrid(detail, gridOptions=detail_builder.build(), custom_css={
+                ".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important"},
+                ".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "line-height": "1.15"},
+                ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"},
+            }, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False,
+                height=min(850, max(240, 80 + len(detail) * 120)), fit_columns_on_grid_load=False,
+                key=drill_key + "_customer_detail_" + hashlib.sha256(detail.to_json().encode()).hexdigest())
+            st.caption(f"{len(detail)} matching enhancement requests")
+            def clear_customer():
+                st.session_state.pop(customer_key, None)
+                st.session_state[revision_key] = st.session_state.get(revision_key, 0) + 1
+            st.button("Clear Customer Selection", key=drill_key + "_clear_customer", on_click=clear_customer)
+        st.button("Clear Selection", key=drill_key+"_clear", on_click=clear_selection)
+        return
     if not matching:
         st.info("No enhancement requests match this selection.")
         return
@@ -1386,7 +1507,35 @@ def show_dashboard_drilldown(active, labels, ranked, groups, drill_key):
     table = pd.DataFrame(records).reindex(columns=columns).sort_values("Rank",na_position="last")
     builder = GridOptionsBuilder.from_dataframe(table)
     format_grid(builder, table.columns)
-    AgGrid(table, gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=min(1600, max(420, 80 + len(table) * 120)), fit_columns_on_grid_load=False, key="dashboard_grid_"+str(selection)+hashlib.sha256(table.to_json().encode()).hexdigest())
+    AgGrid(table, gridOptions=builder.build(), custom_css={".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important", "text-overflow": "clip !important"}, ".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=min(1600, max(420, 80 + len(table) * 120)), fit_columns_on_grid_load=False, key="dashboard_grid_"+str(selection)+hashlib.sha256(table.to_json().encode()).hexdigest())
+    if kind == "metric" and selected == "Approved Duplicate Request Consolidations":
+        source_lookup = {r["Request ID"]: r for r in (all_rows or [])}
+        source_records = []
+        for consolidated in matching:
+            for source_id in consolidated.get("Source IDs", []):
+                source = source_lookup.get(source_id)
+                if source is not None:
+                    source_records.append(dict(source, **{"Consolidated Request ID": consolidated["Request ID"]}))
+        st.subheader("Original Requests Consolidated")
+        if source_records:
+            source_columns = ["Consolidated Request ID"] + REQUIRED_COLUMNS + ["Status"]
+            source_table = pd.DataFrame(source_records).reindex(columns=source_columns)
+            source_builder = GridOptionsBuilder.from_dataframe(source_table)
+            format_grid(source_builder, source_table.columns, inventory_view=True)
+            source_builder.configure_column("Consolidated Request ID", width=190, minWidth=190, wrapHeaderText=True)
+            AgGrid(source_table, gridOptions=source_builder.build(), custom_css={
+                ".ag-header-cell-text": {"font-size": "16px !important", "font-weight": "600 !important", "white-space": "normal !important"},
+                ".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "line-height": "1.15"},
+                ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"},
+            }, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False,
+                height=min(850, max(240, 80 + len(source_table) * 120)), fit_columns_on_grid_load=False,
+                key=drill_key + "_consolidation_sources_" + hashlib.sha256(source_table.to_json().encode()).hexdigest())
+            st.caption(f"{len(source_table)} original requests consolidated")
+        else:
+            st.info("No original source requests available.")
+    if kind in ("priority", "quadrant", "area", "metric"):
+        selection_controls()
+
 
 
 def show_executive_dashboard(rows, state):
@@ -1395,18 +1544,56 @@ def show_executive_dashboard(rows, state):
     ranked, _ = ranked_requests(rows, state.get("weights", [30,25,15,30]))
     customers = {str(r["Customer"]).strip().casefold() for r in rows if r["Status"] != "Consolidated"}
     st.markdown('<h2 style="text-align:center;">Executive Dashboard</h2>', unsafe_allow_html=True)
-    st.caption("Live backlog decision support. AI ratings are preliminary and require Product Management and Engineering validation.")
-    st.markdown("<style>[data-testid='stMetricLabel'] p {font-size: 20px !important; font-weight:600; white-space:normal !important;}</style>", unsafe_allow_html=True)
-    for col, (label, value) in zip(st.columns(4), [("Active Enhancement Requests",len(active)), ("Customers Represented",len(customers)), ("Approved Consolidations",len(state["consolidated"])), ("High-Priority Requests",sum(r["Priority Band"]=="High" for r in ranked))]):
-        col.metric(label, value)
-    st.caption(f"{len(ranked)} of {len(active)} active requests ranked. Scores reflect current prioritization weights.")
+    st.markdown("<style>[data-testid='stMetricLabel'] p {font-size: calc(1rem + 4pt) !important; white-space: normal !important;} [data-testid='stMetricLabel'] {height: auto !important;}</style>", unsafe_allow_html=True)
     drill_key = "dashboard_drill_" + dataset_id
+    def select_metric(label):
+        st.session_state[drill_key] = ("metric", label)
+        for suffix in ("_area_revision", "_matrix_revision"):
+            st.session_state[drill_key+suffix] = st.session_state.get(drill_key+suffix, 0)+1
+    st.markdown("""<style>
+    .st-key-dashboard_metric_group {width:55% !important; max-width:960px; margin:0 auto !important;}
+    @media (max-width: 1000px) {.st-key-dashboard_metric_group {width:100% !important;}}
+    [class*="st-key-dashboard_metric_"] button {border:0 !important; border-radius:0 !important; background:#EDF2F6 !important; min-height:78px; height:78px; padding:4px 3px !important; width:100%;}
+    .st-key-dashboard_metric_group [data-testid="stHorizontalBlock"] {gap:0 !important; border:2.5px solid #000; border-radius:12px; overflow:hidden; background:#EDF2F6; flex-wrap:nowrap !important;}
+    .st-key-dashboard_metric_group [data-testid="stColumn"] {min-width:0 !important; flex:1 1 0 !important;}
+    .st-key-dashboard_metric_group [data-testid="stColumn"] + [data-testid="stColumn"] {border-left:1.8px solid #000;}
+    [class*="st-key-dashboard_metric_"] button:hover {background:#D4E0EA !important;}
+    [class*="st-key-dashboard_metric_"] button [data-testid="stMarkdownContainer"] {width:100%; min-width:0; text-align:center; overflow:visible !important; white-space:normal !important;}
+    [class*="st-key-dashboard_metric_"] button p {font-size:14px !important; line-height:1.16; color:#222 !important; font-weight:700; text-decoration:none !important; margin:0 !important; white-space:normal !important; overflow:visible !important; text-overflow:clip !important;}
+    [class*="st-key-dashboard_metric_"] button p strong {display:block; margin-top:4px; font-size:18px !important; color:#17365D !important; font-weight:700; text-decoration:none !important;}
+    </style>""", unsafe_allow_html=True)
+    metric_cards = [("Active Enhancement Requests", "Active Enhancement", "Requests", len(active)), ("Customers Represented", "Customers", "Represented", len(customers)), ("Approved Duplicate Request Consolidations", "Approved Duplicate", "Request Consolidations", len(state["consolidated"])), ("High-Priority Requests", "High-Priority", "Requests", sum(r["Priority Band"]=="High" for r in ranked))]
+    with st.container(key="dashboard_metric_group"):
+        for i, (col, (label, first, second, value)) in enumerate(zip(st.columns(4, gap="small"), metric_cards)):
+            with col:
+                st.button(f"{first}  \n{second}  \n**{value}**", key=f"dashboard_metric_{i}", use_container_width=True, on_click=select_metric, args=(label,))
+    if (st.session_state.get(drill_key) or (None,))[0] == "metric":
+        show_dashboard_drilldown(active, [], ranked, None, drill_key, all_rows=rows)
+    bands = ["High", "Medium", "Low", "Unranked"]
+    counts = [sum(r["Priority Band"]==b for r in ranked) for b in bands[:3]] + [len(active)-len(ranked)]
+    drill_key = "dashboard_drill_" + dataset_id
+    def select_priority(band):
+        st.session_state[drill_key] = ("priority", band)
+        for suffix in ("_area_revision", "_matrix_revision"):
+            st.session_state[drill_key+suffix] = st.session_state.get(drill_key+suffix, 0)+1
+    colors = ["#D9EAD3", "#FFF4CC", "#F2DADD", "#E5E7EB"]
+    css = "".join(f'.st-key-priority_band_{i} {{width:180px !important;max-width:100%;margin:0 auto !important;align-self:center !important;}} .st-key-priority_band_{i} button {{background:{color} !important;color:#222 !important;border:0;min-height:36px;padding:4px 12px;}} .st-key-priority_band_{i} button p {{color:#222 !important;font-weight:600;text-decoration:underline;}}' for i,color in enumerate(colors))
+    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+    st.markdown("<style>.st-key-priority_stack {width:100% !important; margin-inline:auto !important;} .st-key-priority_stack [data-testid='stVerticalBlock'] {gap:2px !important; align-items:center !important;} .st-key-priority_stack [data-testid='stMarkdownContainer'] {width:100% !important; text-align:center !important;} .st-key-priority_stack h3 {width:100% !important; box-sizing:border-box; text-align:center !important; padding-inline:0 !important;} .st-key-priority_stack h3 a {display:none !important;}</style>", unsafe_allow_html=True)
+    with st.container(key="priority_stack"):
+        st.markdown('<h3 style="text-align:center; padding:44px 0 14px; margin:0;">Priority Distribution</h3>', unsafe_allow_html=True)
+        for i, (band, count) in enumerate(zip(bands, counts)):
+            st.button(f"{band}   ·   {count}", key=f"priority_band_{i}", use_container_width=True, on_click=select_priority, args=(band,))
     labels = [state["analysis"].get(r["Request ID"], {}).get("functional_area") for r in active]
-    groups = show_matrix(rows, ranked, drill_key)
-    if st.session_state.get(drill_key, (None,))[0] == "quadrant":
-        show_dashboard_drilldown(active, labels, ranked, groups, drill_key)
-    st.markdown('<h3 style="text-align:center;">Enhancement Requests by Functional Area</h3>', unsafe_allow_html=True)
     areas = pd.Series([standardized_area(label) for label in labels if label], dtype=str).value_counts().rename_axis("Functional Area").reset_index(name="Requests")
+    if (st.session_state.get(drill_key) or (None,))[0] == "priority":
+        show_dashboard_drilldown(active, labels, ranked, None, drill_key)
+    st.markdown('<div style="height:50px;"></div>', unsafe_allow_html=True)
+    groups = show_matrix(rows, ranked, drill_key)
+    if (st.session_state.get(drill_key) or (None,))[0] == "quadrant":
+        show_dashboard_drilldown(active, labels, ranked, groups, drill_key)
+    st.markdown('<div style="height:40px;"></div>', unsafe_allow_html=True)
+    st.subheader("Enhancement Requests by Functional Area")
     st.caption(f"{sum(not label for label in labels)} not analyzed. Existing labels are mapped locally; no additional AI calls.")
     if not areas.empty:
         chart_key = drill_key+"_area_"+str(st.session_state.get(drill_key+"_area_revision",0))
@@ -1419,26 +1606,26 @@ def show_executive_dashboard(rows, state):
                 if area in FUNCTIONAL_AREAS:
                     st.session_state[drill_key] = ("area", area)
                     st.session_state[drill_key+"_matrix_revision"] = st.session_state.get(drill_key+"_matrix_revision",0)+1
-        st.caption("Select a functional area bar to view matching requests below.")
+        st.caption("Select a priority box, functional area bar or matrix quadrant to view matching requests.")
         chart = alt.Chart(areas).mark_bar(color="#5485B5", cursor="pointer").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=14,labelLimit=350), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*30))
         chart = chart.add_params(area_pick)
         st.altair_chart(chart, use_container_width=True, key=chart_key, on_select=select_area, selection_mode="area_pick")
-    if st.session_state.get(drill_key, (None,))[0] == "area":
+    if (st.session_state.get(drill_key) or (None,))[0] == "area":
         show_dashboard_drilldown(active, labels, ranked, groups, drill_key)
-    if st.button("Open Enhancement Request Prioritization",key="dashboard_overview", use_container_width=True):
-        st.session_state["navigation"]='Enhancement Request Prioritization (Read-Only)'
+    if st.button("Open Enhancement Request Priority",key="dashboard_overview", use_container_width=True):
+        st.session_state["navigation"]='Enhancement Request Priority (read-only)'
         st.rerun()
 
 
 admin_access()
 share_visitor_geography(analytics_session())
-pages = ["Executive Dashboard", "Enhancement Request Prioritization (Read-Only)", "Enhancement Request Inventory (Editable)", "Add New Enhancement Request", "Duplicate Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
+pages = ["Executive Dashboard", "Enhancement Request Priority (read-only)", "Enhancement Request Inventory (editable)", "Add New Enhancement Request", "Duplicate Request Handling", "Request Revision History", "Visitor Analytics", "Provide Application Feedback"]
 if is_admin():
     pages.append("Feedback Management")
 if st.session_state.get("navigation") == "Duplicate Enhancement Request Handling":
     st.session_state["navigation"] = "Duplicate Request Handling"
 if st.session_state.get("navigation") in ("Enhancement Request Workspace", "AI-Powered Enhancement Request Analysis"):
-    st.session_state["navigation"] = 'Enhancement Request Prioritization (Read-Only)'
+    st.session_state["navigation"] = 'Enhancement Request Priority (read-only)'
 if st.session_state.get("navigation") not in pages:
     st.session_state["navigation"] = "Executive Dashboard"
 st.markdown("""<style>
@@ -1477,8 +1664,8 @@ page = st.session_state["navigation"]
 st.divider()
 if page == "Visitor Analytics":
     show_visitor_analytics()
-    if st.button("Return to Enhancement Request Prioritization", key="return_workspace", use_container_width=True):
-        st.session_state["navigation"] = 'Enhancement Request Prioritization (Read-Only)'
+    if st.button("Return to Enhancement Request Priority", key="return_workspace", use_container_width=True):
+        st.session_state["navigation"] = 'Enhancement Request Priority (read-only)'
         st.rerun()
     st.stop()
 uploaded_file = st.file_uploader("Import enhancement requests", type=["xlsx", "csv"]) if is_admin() else None
@@ -1535,14 +1722,15 @@ try:
                 st.rerun()
     if page == "Executive Dashboard":
         show_executive_dashboard(rows, state)
-    elif page == 'Enhancement Request Prioritization (Read-Only)':
-        a,b,c = st.columns(3)
-        a.metric("Total stored requests",len(rows)+len(state["archived"]))
-        b.metric("Active backlog",sum(r["Status"]!="Merged" for r in rows))
-        c.metric("Consolidated requests",len(state["consolidated"]))
+    elif page == 'Enhancement Request Priority (read-only)':
+        st.markdown('<h2 style="text-align:center;font-size:32px;font-weight:700;margin:0 0 24px">Enhancement Request Priority (read-only)</h2>', unsafe_allow_html=True)
+        navigation_banner('<b>This read-only table serves as the master list for enhancement request prioritization.</b></p><p style="margin:0">To determine how changes to <b>Votes, Business Impact, and/or Technical Complexity</b> affect Priority Scores, navigate to:', 'Enhancement Request Inventory (editable)', 'show_priorities')
+        summary_metrics = [("Total Stored Requests", len(rows)+len(state["archived"])), ("Active Backlog", sum(r["Status"]!="Merged" for r in rows)), ("Consolidated Requests", len(state["consolidated"]))]
+        st.markdown('<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-width:820px;margin:0 auto 18px;text-align:center">' + ''.join(f'<div><div style="font-size:20px;font-weight:700;line-height:1.3">{label}</div><div style="font-size:22px;font-weight:700;color:#17365D;margin-top:8px">{value}</div></div>' for label,value in summary_metrics) + '</div>', unsafe_allow_html=True)
         weights = state.get("weights", [30,25,15,30])
         show_priorities(rows,weights)
-    elif page == 'Enhancement Request Inventory (Editable)':
+    elif page == 'Enhancement Request Inventory (editable)':
+        st.markdown('<h2 style="text-align:center;font-size:32px;font-weight:700;margin:0 0 24px">Enhancement Request Inventory (editable)</h2>', unsafe_allow_html=True)
         with st.expander("Prioritization Weights", expanded=False):
             weights = priority_weights(dataset_id, state)
         if weights != state.get("weights"):
@@ -1560,7 +1748,7 @@ try:
         pending = sum(state["decisions"].get(n, "Pending") in ("Pending", "Potential Duplicate")
                       and not any(df.iloc[i]["Request ID"] in merged for i in group["ids"])
                       for n, group in enumerate(state["groups"] or [], 1))
-        metrics = [("Approved Consolidations", len(consolidated), "consolidation-history"),
+        metrics = [("Approved Request Consolidations", len(consolidated), "consolidation-history"),
                    ("Original Requests Merged", len(merged), "merged-source-requests"),
                    ("Consolidated Requests Created", len(consolidated), "consolidation-history"),
                    ("Outstanding Duplicate Groups", pending, "outstanding-duplicate-groups")]
@@ -1571,16 +1759,16 @@ try:
         show_duplicates(df,state,dataset_id)
         st.subheader("Original Requests Merged", anchor="merged-source-requests")
         if merged:
-            st.dataframe(df[df["Request ID"].isin(merged)][["Request ID", "Customer", "Request Description"]], hide_index=True)
+            readable_dataframe(df[df["Request ID"].isin(merged)][["Request ID", "Customer", "Request Description"]], hide_index=True)
         else:
             st.info("No merged source requests.")
         st.subheader("Duplicate Request Consolidation History", anchor="consolidation-history")
         with st.container():
             if state["consolidated"]:
-                st.dataframe(pd.DataFrame(list(state["consolidated"].values())),hide_index=True)
+                readable_dataframe(pd.DataFrame(list(state["consolidated"].values())),hide_index=True)
             if state["archived"]:
                 st.caption("Archived consolidations")
-                st.dataframe(pd.DataFrame(state["archived"]),hide_index=True)
+                readable_dataframe(pd.DataFrame(state["archived"]),hide_index=True)
             if not state["consolidated"] and not state["archived"]:
                 st.info("No consolidation history yet.")
     elif page == "Request Revision History":
@@ -1589,9 +1777,9 @@ try:
         show_feedback(dataset_id)
     elif page == "Feedback Management" and is_admin():
         show_feedback_management()
-    if page not in ('Enhancement Request Prioritization (Read-Only)', "Executive Dashboard"):
-        if st.button("Return to Enhancement Request Prioritization", key="return_workspace", use_container_width=True):
-            st.session_state["navigation"] = 'Enhancement Request Prioritization (Read-Only)'
+    if page not in ('Enhancement Request Priority (read-only)', "Executive Dashboard"):
+        if st.button("Return to Enhancement Request Priority", key="return_workspace", use_container_width=True):
+            st.session_state["navigation"] = 'Enhancement Request Priority (read-only)'
             st.rerun()
     if is_admin():
         st.sidebar.caption("Local SQLite storage; concurrent public use requires deployment safeguards.")

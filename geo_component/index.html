@@ -1,32 +1,7 @@
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"></head>
-<body style="margin:0;font:14px sans-serif;color:inherit">
-<div id="status" role="status"></div>
-<script>
-const send = (type, extra = {}) => parent.postMessage({isStreamlitMessage:true,type,...extra}, '*');
-const status = document.getElementById('status');
-let started = false;
-async function lookup() {
-  if (started) return;
-  started = true;
-  status.textContent = 'Looking up approximate location…';
-  try {
-    const r = await fetch('https://ipinfo.io/json', {credentials:'omit',signal:AbortSignal.timeout(10000)});
-    if (!r.ok) throw Error('Lookup unavailable');
-    const d = await r.json();
-    if (!d.country || !d.city || !d.org) throw Error('Incomplete location');
-    send('streamlit:setComponentValue', {value:{country:d.country,city:d.city,network:d.org},dataType:'json'});
-    status.textContent = 'Approximate location submitted.';
-  } catch (e) {
-    status.textContent = 'Approximate location unavailable.';
-  }
-}
-window.addEventListener('message', (event) => {
-  if (event.source === parent && event.data?.type === 'streamlit:render' && !event.data.disabled) lookup();
-});
-send('streamlit:componentReady', {apiVersion:1});
-send('streamlit:setFrameHeight', {height:40});
-</script>
-</body>
-</html>
+<!doctype html><html lang="en"><meta charset="utf-8"><body style="margin:0;font:14px sans-serif"><div id="status" role="status"></div><script>
+const send=(type,extra={})=>parent.postMessage({isStreamlitMessage:true,type,...extra},'*');
+function classify(n){const ua=n.userAgent||''; if(/iPad|Tablet|PlayBook|Silk/i.test(ua)||(/Macintosh/i.test(ua)&&n.maxTouchPoints>1))return 'Tablet'; if(/Android/i.test(ua))return /Mobile/i.test(ua)||n.userAgentData?.mobile===true?'Mobile':'Tablet'; if(/iPhone|iPod|Windows Phone|Mobile/i.test(ua)||n.userAgentData?.mobile===true)return 'Mobile'; if(/Windows|Macintosh|Linux|CrOS/i.test(ua))return 'Desktop / Laptop'; return 'Unknown';}
+let started=false; const status=document.getElementById('status');
+window.addEventListener('message',async e=>{if(e.source!==parent||e.data?.type!=='streamlit:render'||started)return;started=true;const value={device_type:classify(navigator)};const publish=()=>send('streamlit:setComponentValue',{value:{...value},dataType:'json'});publish();if(!e.data.args?.lookup_location)return;status.textContent='Looking up approximate location…';const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('https://ipinfo.io/json',{credentials:'omit',signal:controller.signal});if(!r.ok)throw Error();const d=await r.json();if(d.country&&d.city&&d.org){Object.assign(value,{country:d.country,city:d.city,network:d.org});publish();status.textContent='Approximate location submitted.';}else throw Error();}catch(e){status.textContent='Approximate location unavailable.';}finally{clearTimeout(timer);}});
+send('streamlit:componentReady',{apiVersion:1});send('streamlit:setFrameHeight',{height:40});
+</script></body></html>

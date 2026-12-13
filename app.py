@@ -1559,29 +1559,42 @@ MATRIX_QUADRANTS = [
 def matrix_groups(rows, weights):
     active = [r for r in rows if r["Status"] != "Merged"]
     maximum = max((int(r["Votes"]) for r in active), default=0)
-    groups = [[], [], [], []]
+    groups = [[], [], [], [], [], []]  # Four quadrants, reserved legacy slot, unclassified.
     for r in active:
-        if any(r.get(k) not in (1,2,3,4,5) for k in ("Customer Tier", "Business Impact", "Technical Complexity")):
+        if sum(weights) != 100 or any(r.get(k) not in (1,2,3,4,5) for k in ("Customer Tier", "Business Impact", "Technical Complexity")):
+            groups[5].append(r)
             continue
-        value = weighted_signal((rating_signal(r["Customer Tier"]), vote_signal(int(r["Votes"]), maximum),
-                                 rating_signal(r["Business Impact"])), weights[:3])
-        # Neutral complexity is excluded from scoring; conservative display tie-break only.
-        index = (0 if value is not None and value > 0 else 2) + int(r["Technical Complexity"] >= 3)
+        signals = (rating_signal(r["Customer Tier"]), vote_signal(int(r["Votes"]), maximum),
+                   rating_signal(r["Business Impact"]), rating_signal(r["Technical Complexity"]))
+        denominator = sum(w for v, w in zip(signals, weights) if v is not None and w > 0)
+        # Neutral complexity uses overall priority as a display-only tie breaker.
+        value = sum(v*w for v,w in zip(signals[:3],weights[:3]) if v is not None and w > 0) / denominator if denominator else 0
+        complexity = (signals[3] or 0)*weights[3]/denominator if denominator else 0
+        high_complexity = complexity > 0 or (signals[3] is None and weights[3] > 0 and value > 0)
+        index = (0 if value > 0 else 2) + int(high_complexity)
         groups[index].append(r)
-    return groups, len(active)-sum(map(len,groups))
+    return groups
 
 
 def show_matrix(rows, ranked, drill_key, weights):
     import streamlit.components.v1 as components
-    groups, unclassified = matrix_groups(rows, weights)
-    total = sum(map(len,groups))
+    groups = matrix_groups(rows, weights)
+    total = sum(map(len,groups[:4]))
     component = components.declare_component("request_matrix", path=str(Path(__file__).resolve().parent / "matrix_component"))
-    if st.session_state.get(drill_key, (None,))[0] == "quadrant" and st.session_state[drill_key][1] not in range(4):
+    if st.session_state.get(drill_key, (None,))[0] == "quadrant" and st.session_state[drill_key][1] not in (0,1,2,3,5):
         st.session_state.pop(drill_key, None)
-    selected = component(counts=[len(g) for g in groups], key=drill_key+"_matrix_"+str(st.session_state.get(drill_key+"_matrix_revision",0)), default=None)
+    selected = component(counts=[len(g) for g in groups[:4]], key=drill_key+"_matrix_"+str(st.session_state.get(drill_key+"_matrix_revision",0)), default=None)
     with st.container(key="matrix_methodology"):
         with st.expander("Matrix scoring methodology"):
-            st.caption(f"{total} classified; {unclassified} unclassified. Rating 3 is excluded from weighted calculations, including its weight. Other ratings use (rating − 3)/2. Votes use 2 × votes / maximum − 1; when no votes exist, votes are excluded. Remaining weights are normalized. Positive business value is high; zero, negative or unavailable value is displayed on the lower side. Complexity 1–2 is low, 4–5 is high. Neutral complexity (3) is placed on the right solely as a conservative display convention, not a high complexity rating. Executive priority reverses the complexity contribution; the matrix uses complexity independently.")
+            st.caption(f"{total} in quadrants; {len(groups[5])} unclassified. Both axes use weighted contributions divided by the same applicable weight total as executive priority. Rating 3 and zero-weight factors are excluded. Executive priority = 50 × (1 + business contribution − complexity contribution). Positive business contribution is high value; zero or negative is low. Positive complexity is high and negative complexity is low. Neutral complexity contributes zero; for display only, positive overall priority (above 50) places neutral requests on the strategic side for engineering review, otherwise on the low side. Disabled complexity is placed on the low side. This tie-break does not change ratings or priority scores. Scaling a positive complexity weight alone does not change its sign or quadrant.")
+    for index, label in ((5, "Unclassified Requests"),):
+        if groups[index]:
+            if st.button(f"{label} — {len(groups[index])}", key=drill_key+f"_extra_{index}"):
+                st.session_state[drill_key] = ("quadrant", index)
+                st.session_state[drill_key+"_matrix_revision"] = st.session_state.get(drill_key+"_matrix_revision",0)+1
+                st.session_state[drill_key+"_area_revision"] = st.session_state.get(drill_key+"_area_revision",0)+1
+                st.rerun()
+
     if type(selected) is int and 0 <= selected < 4:
         selection = ("quadrant", selected)
         if st.session_state.get(drill_key) != selection:
@@ -1622,7 +1635,7 @@ def show_dashboard_drilldown(active, labels, ranked, groups, drill_key, rows=Non
         ranked_ids = {r["Request ID"] for r in ranked}
         matching = [r for r in active if r["Request ID"] not in ranked_ids] if band == "Unranked" else [r for r in ranked if r["Priority Band"] == band]
     elif kind == "quadrant":
-        heading, _, heading_color = MATRIX_QUADRANTS[selected]
+        heading, _, heading_color = (MATRIX_QUADRANTS + [("Neutral / Disabled Technical Complexity", "", "#E5E7EB"), ("Unclassified Requests", "", "#E5E7EB")])[selected]
         matching = groups[selected]
     else:
         heading, heading_color = selected, "#EDF4FA"

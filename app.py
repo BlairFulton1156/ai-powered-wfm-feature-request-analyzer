@@ -1338,7 +1338,7 @@ def show_editor(rows, state, dataset_id, weights):
         builder.configure_column(col, flex=1, minWidth=280, suppressSizeToFit=False)
     builder.configure_grid_options(onGridReady=JsCode("function(p){p.api.applyColumnState({state:[{colId:'Request Description',flex:1},{colId:'Reason/ Rationale',flex:1}]});}"), stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
     st.markdown('<div style="height:36px"></div>', unsafe_allow_html=True)
-    st.markdown('<h3 style="text-align:center;font-size:28px;color:#142D4E;margin:0;padding:0;">Enhancement Request Inventory</h3>', unsafe_allow_html=True)
+    st.markdown('<h3 style="text-align:center;font-size:28px;color:#142D4E;margin:0;padding:0;">Enhancement Backlog</h3>', unsafe_allow_html=True)
     priority_legend(True)
     st.markdown('<div style="height:12px"></div>', unsafe_allow_html=True)
     response = AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".editable-header .ag-header-cell-text": {"color":"#153F80 !important", "font-weight":"700", "font-size":"15px"}, ".editable-value": {"color":"#153F80 !important", "font-weight":"700", "font-size":"16px"}, ".two-line-header .ag-header-cell-text": {"white-space": "pre-line !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px", "justify-content": "center", "text-align": "center"}, ".ag-header-cell-text": {"text-align": "center", "font-weight": "700", "white-space": "normal", "text-overflow": "clip"}, ".ag-root-wrapper": {"border-radius": "10px", "overflow": "hidden"}, ".ag-cell": {"text-align": "center !important", "align-content": "center"}, ".ag-cell-wrapper": {"justify-content": "center", "align-items": "center"}, ".ag-cell-value": {"text-align": "center", "width": "100%"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=None, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
@@ -1706,7 +1706,7 @@ def show_executive_dashboard(rows, state):
         with col:
             st.button(label, key="dashboard_metric_"+metric, on_click=select_metric, args=(metric,), use_container_width=True)
             st.markdown(f'<div style="text-align:center;font-size:calc(2.1rem + 3pt);line-height:1.2;font-weight:700;">{value}</div>', unsafe_allow_html=True)
-    st.markdown('<h3 style="text-align:center; margin-top:34px;font-size:calc(28px + 2pt);font-weight:700;">Priority Distribution</h3>', unsafe_allow_html=True)
+    st.markdown('<h3 style="text-align:center; margin-top:74px;font-size:calc(28px + 2pt);font-weight:700;">Priority Distribution</h3>', unsafe_allow_html=True)
     st.markdown("""<style>
     [class*="st-key-band_"] {text-align:center;}
     [class*="st-key-band_"] button {display:flex!important;width:220px!important;max-width:100%!important;margin-inline:auto!important;justify-content:center;color:#142D4E!important;border:0!important;border-radius:12px!important;padding:12px 18px!important;}

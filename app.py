@@ -863,6 +863,101 @@ def inherit_consolidation_ratings(state, row, members):
         state["analysis"][rid] = {**ratings, "functional_area": state["analysis"].get(source, {}).get("functional_area"), "rating_source": f"Inherited from {source}; no independent AI scoring performed."}
 
 
+
+def prepare_backlog_sync(records, target, package, dataset_id):
+    import copy
+    if package.get("format") != "wfm-rating-sync-v1" or package.get("dataset_id") != dataset_id:
+        raise ValueError("The package must belong to this exact saved backlog.")
+    source = package["workflow"]
+    updated = copy.deepcopy(target)
+    def originals(rows, state):
+        result = {}
+        for row in rows + state.get("visitor_rows", []):
+            rid = row["Request ID"]
+            if rid in result:
+                raise ValueError("Duplicate original request ID: " + rid)
+            result[rid] = {**row, **state.get("edits", {}).get(rid, {})}
+        return result
+    a = originals(package["records"], source)
+    b = originals(json.loads(records), target)
+    report = []
+    def identity(row):
+        return tuple(str(row.get(k, "")).strip() for k in ("Customer", "Request Description", "Reason/ Rationale"))
+    def transfer(old_id, new_id):
+        incoming = source.get("analysis", {}).get(old_id)
+        if not isinstance(incoming, dict):
+            report.append({"Request ID":new_id,"Result":"Skipped: no source analysis"}); return
+        for field in ("business_impact", "technical_complexity"):
+            value = effective(source, old_id, field)
+            if value not in (1,2,3,4,5):
+                raise ValueError("Invalid source rating: " + old_id)
+        local_override = source.get("overrides", {}).get(old_id, {})
+        prod_override = target.get("overrides", {}).get(new_id, {})
+        # Preserve explicit destination overrides; source overrides fill absent fields.
+        updated.setdefault("analysis", {})[new_id] = copy.deepcopy(incoming)
+        if local_override or prod_override:
+            updated.setdefault("overrides", {})[new_id] = {**local_override, **prod_override}
+        report.append({"Request ID":new_id,"Result":"Matched; destination overrides retained" if prod_override else "Matched; approved analysis and overrides copied"})
+    for rid,row in b.items():
+        if rid not in a or identity(a[rid]) != identity(row):
+            report.append({"Request ID":rid,"Result":"Preserved: no identical source request"}); continue
+        transfer(rid,rid)
+    # Consolidation IDs can differ across environments. Match by exact source membership.
+    for rid,row in updated.get("consolidated", {}).items():
+        members = row["Source IDs"]
+        if all(x in a and x in b and identity(a[x]) == identity(b[x]) for x in members):
+            inherit_consolidation_ratings(updated,row,[b[x] for x in members])
+            matches = [k for k,v in source.get("consolidated", {}).items() if set(v["Source IDs"]) == set(members)]
+            if len(matches)==1:
+                local_override=source.get("overrides", {}).get(matches[0], {})
+                if local_override:
+                    updated.setdefault("overrides", {})[rid]={**local_override, **target.get("overrides", {}).get(rid,{})}
+            report.append({"Request ID":rid,"Result":"Consolidation retained; inherited ratings refreshed"})
+        else:
+            report.append({"Request ID":rid,"Result":"Consolidation preserved: unmatched source"})
+    weights=source.get("weights")
+    if not isinstance(weights,list) or len(weights)!=4 or any(type(x) not in (int,float) or x<0 for x in weights) or sum(weights)!=100:
+        raise ValueError("Invalid source weights")
+    updated["weights"]=weights
+    updated["editor_revision"]=target.get("editor_revision",0)+1
+    return updated,report
+
+
+def show_backlog_sync(dataset_id):
+    if not is_admin():
+        return
+    with st.expander("Backlog Synchronization", expanded=False):
+        st.caption("Copy approved ratings and weights into matching requests. Preserve destination requests, votes, duplicate decisions, visitor analytics, feedback and existing destination overrides.")
+        upload=st.file_uploader("Approved backlog synchronization package",type=["json"],key="sync_package")
+        if upload is None:
+            return
+        try:
+            package=json.loads(upload.getvalue())
+            with closing(connect_db()) as conn:
+                records,raw=conn.execute("SELECT records,workflow FROM datasets WHERE id=?",(dataset_id,)).fetchone()
+            target=json.loads(raw)
+            updated,report=prepare_backlog_sync(records,target,package,dataset_id)
+            preview=audit_snapshot(records,json.loads(json.dumps(updated)))
+            counts=matrix_groups(list(preview.values()),updated["weights"])
+            st.write("Projected matrix: " + " / ".join(str(len(g)) for g in counts[:4]) + f"; unclassified: {len(counts[5])}")
+            st.dataframe(pd.DataFrame(report),hide_index=True)
+            st.download_button("Download destination backlog backup",json.dumps({"dataset_id":dataset_id,"records":json.loads(records),"workflow":target},ensure_ascii=False),file_name="destination_backlog_backup.json",mime="application/json")
+            confirm=st.checkbox("I downloaded the backup and approve this synchronization",key="sync_confirm_"+hashlib.sha256(upload.getvalue()+raw.encode()).hexdigest())
+            if st.button("Apply Backlog Synchronization",disabled=not confirm,key="sync_apply"):
+                with closing(connect_db()) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    current=conn.execute("SELECT records,workflow FROM datasets WHERE id=?",(dataset_id,)).fetchone()
+                    if current != (records,raw):
+                        raise ValueError("Backlog changed since preview. Refresh and review again.")
+                    audit_changes(conn,dataset_id,records,target,updated)
+                    audit_event(conn,dataset_id,"Approved backlog ratings synchronized")
+                    conn.execute("UPDATE datasets SET workflow=? WHERE id=?",(json.dumps(updated,ensure_ascii=False,allow_nan=False),dataset_id))
+                st.session_state["sync_success"]=True
+                st.rerun()
+        except Exception as exc:
+            st.error("Synchronization not applied: " + str(exc))
+
+
 def consolidation_history_rows(state, records):
     result = []
     for record in records:
@@ -2103,6 +2198,9 @@ try:
         checkpoint()
     rows = inventory(df, state)
     if is_admin() and page == "Enhancement Request Inventory (editable)":
+        if st.session_state.pop("sync_success", False):
+            st.success("Backlog synchronization completed.")
+        show_backlog_sync(dataset_id)
         with st.container(key="admin_ai_center"), st.expander("AI Analysis Administration", expanded=False):
             st.markdown("### Outstanding Requests")
             pending = [r for r in rows if r["Status"] != "Merged" and r["Request ID"] not in state["analysis"]]

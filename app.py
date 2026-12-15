@@ -71,7 +71,7 @@ html,body,#root {{min-height:100%;background-color:#B5DDF4!important;}}
 .st-key-menu_1 button {{background:#CBE4BE!important;}}
 .st-key-menu_2 button {{background:#A8D69B!important;border-color:#78A86B!important;}}
 .st-key-menu_3 button {{background:#E8EDC5!important;}}
-.st-key-menu_4 button {{background:#B4B3C5!important;}}
+.st-key-menu_4 button {{background:#D0D1BC!important;}}
 .st-key-menu_5 button {{background:#A9C4E4!important;}}
 .st-key-menu_6 button {{background:#EDF4FA!important;}}
 .st-key-menu_7 button {{background:#EDF4FA!important;}}
@@ -339,7 +339,17 @@ def show_session_details(sessions, events):
         from html import escape
         headings = "".join(f"<th>{escape(str(c))}</th>" for c in detail.columns)
         body = "".join("<tr>"+"".join(f"<td>{escape(str(v))}</td>" for v in row)+"</tr>" for row in detail.itertuples(index=False,name=None))
-        st.markdown("""<style>.visitor-detail-wrap{max-width:850px;margin:auto;overflow-x:auto;border-radius:10px}.visitor-detail{width:100%;border-collapse:collapse;background:#edf4fa;color:#142d4e}.visitor-detail th,.visitor-detail td{padding:8px 12px!important;text-align:center!important;border:1px solid white;white-space:normal;overflow-wrap:anywhere;font-size:16px!important}.visitor-detail th{font-size:18px!important;font-weight:700;background:#c4d8e5}</style><div class='visitor-detail-wrap'><table class='visitor-detail'><thead><tr>"""+headings+"</tr></thead><tbody>"+body+"</tbody></table></div>",unsafe_allow_html=True)
+        st.markdown("""<style>.visitor-detail-wrap{max-width:850px;margin:auto;overflow-x:auto;border-radius:10px}.visitor-detail{width:100%;border-collapse:collapse;background:#edf4fa;color:#142d4e}.visitor-detail th,.visitor-detail td{padding:8px 12px!important;text-align:center!important;border:1px solid white;white-space:normal;overflow-wrap:anywhere;font-size:16px!important}.visitor-detail th{font-size:18px!important;font-weight:700;background:#c4d8e5}.visitor-detail-hint{display:none}
+@media(max-width:600px){
+.visitor-detail-hint{display:block;text-align:center;font-size:14px;font-weight:700;color:#142D4E;margin:0 0 4px}
+.visitor-detail-wrap{width:100%;max-width:100%;overflow-x:auto;touch-action:pan-x pan-y;scrollbar-color:#486c89 #dce8ef;scrollbar-width:auto}
+.visitor-detail-wrap::-webkit-scrollbar{height:32px}
+.visitor-detail-wrap::-webkit-scrollbar-thumb{background:#486c89;border:3px solid #dce8ef;border-radius:8px}
+.visitor-detail-wrap::-webkit-scrollbar-track{background:#dce8ef}
+.visitor-detail{min-width:590px;table-layout:fixed}
+.visitor-detail th,.visitor-detail td{overflow-wrap:normal!important;word-break:normal!important;padding:8px 6px!important}
+.visitor-detail th:nth-child(1){width:155px}.visitor-detail th:nth-child(2){width:85px}.visitor-detail th:nth-child(3){width:130px}.visitor-detail th:nth-child(4){width:110px}.visitor-detail th:nth-child(5){width:110px}
+}</style><div class='visitor-detail-hint'>← Swipe to view additional columns →</div><div class='visitor-detail-wrap'><table class='visitor-detail'><thead><tr>"""+headings+"</tr></thead><tbody>"+body+"</tbody></table></div>",unsafe_allow_html=True)
 
     safe_export = detail.copy()
     for column in safe_export.columns:
@@ -923,6 +933,72 @@ def prepare_backlog_sync(records, target, package, dataset_id):
     return updated,report
 
 
+CUSTOMER_RENAMES = {"AbbVector": "Aberdeen Vector", "North Worcestershire Mandate": "New Worcestershire Assurance"}
+
+
+def rename_customer_fields(value):
+    # Only structured customer fields; never rewrite ratings or requirement text.
+    if isinstance(value, list):
+        return [rename_customer_fields(item) for item in value]
+    if isinstance(value, dict):
+        return {k: ("; ".join(CUSTOMER_RENAMES.get(part.strip(), part.strip()) for part in v.split(";"))
+                    if k == "Customer" and isinstance(v, str) and any(part.strip() in CUSTOMER_RENAMES for part in v.split(";"))
+                    else rename_customer_fields(v)) for k, v in value.items()}
+    return value
+
+
+def apply_customer_renames():
+    if not is_admin():
+        raise PermissionError("Administrator access required.")
+    backup = DB_PATH.parent / ("backlog_before_customer_rename_" + uuid.uuid4().hex + ".sqlite3")
+    with closing(connect_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # A separate read connection snapshots the committed database while writers are blocked.
+        with closing(sqlite3.connect(DB_PATH, timeout=15)) as source, closing(sqlite3.connect(backup)) as dest:
+            source.backup(dest)
+            if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("Backup integrity check failed.")
+        changed = 0
+        for dataset_id, records, workflow in conn.execute("SELECT id,records,workflow FROM datasets").fetchall():
+            old_records, old_state = json.loads(records), json.loads(workflow)
+            new_records, new_state = rename_customer_fields(old_records), rename_customer_fields(old_state)
+            if (old_records, old_state) == (new_records, new_state):
+                continue
+            before = audit_snapshot(records, json.loads(workflow))
+            after = audit_snapshot(json.dumps(new_records), json.loads(json.dumps(new_state)))
+            if before.keys() != after.keys() or any({k:v for k,v in before[r].items() if k != "Customer"} != {k:v for k,v in after[r].items() if k != "Customer"} for r in before):
+                raise ValueError("Rename would alter non-customer request data.")
+            for rid in before:
+                if before[rid].get("Customer") != after[rid].get("Customer"):
+                    audit_event(conn, dataset_id, "Customer alias updated", rid, "Customer", "Previous demo alias", after[rid]["Customer"], "Fictional customer name refinement")
+                    changed += 1
+            conn.execute("UPDATE datasets SET records=?,workflow=? WHERE id=?", (json.dumps(new_records,ensure_ascii=False),json.dumps(new_state,ensure_ascii=False,allow_nan=False),dataset_id))
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='demo_baselines'").fetchone():
+            for dataset_id, raw in conn.execute("SELECT dataset_id,workflow FROM demo_baselines").fetchall():
+                old = json.loads(raw)
+                new = rename_customer_fields(old)
+                if old != new:
+                    conn.execute("UPDATE demo_baselines SET workflow=? WHERE dataset_id=?",(json.dumps(new,ensure_ascii=False,allow_nan=False),dataset_id))
+    return changed, backup.name
+
+
+def show_customer_rename():
+    if not is_admin():
+        return
+    with st.expander("Rename Customer", expanded=False):
+        st.caption("Apply the two approved fictional customer aliases across all saved backlogs and saved baselines. Ratings, votes and consolidation membership are retained. A database backup is created automatically.")
+        for old, new in CUSTOMER_RENAMES.items():
+            st.write(f"{old} → {new}")
+        confirmed = st.checkbox("I approve these two customer renames in all saved backlogs", key="rename_customer_confirm")
+        if st.button("Apply Customer Renames", disabled=not confirmed, key="rename_customer_apply"):
+            try:
+                changed, backup = apply_customer_renames()
+                st.session_state["customer_rename_notice"] = f"Updated {changed} request customer fields across saved backlogs. Backup: {backup}"
+                st.rerun()
+            except Exception as exc:
+                st.error("Customer renames not applied: " + str(exc))
+
+
 def show_backlog_sync(dataset_id):
     if not is_admin():
         return
@@ -1051,6 +1127,7 @@ def show_duplicates(df, state, dataset_id, approved_only=False):
     [class*="st-key-duplicate_requirement_"] [data-testid="stWidgetLabel"] {justify-content:center!important; width:100%;}
     [class*="st-key-duplicate_requirement_"] [data-testid="stWidgetLabel"] p {text-align:center;font-size:20px;font-weight:700;}
     @media(max-width:700px) {[class*="st-key-duplicate_requirement_"] {width:100%!important;}}
+    @media(max-width:600px) {[class*="st-key-duplicate_group_"] [data-testid="stExpander"] > details > summary {width:100%!important;}}
     </style>""", unsafe_allow_html=True)
     st.markdown('<h3 style="text-align:center;margin-top:36px">' + ("Approved Consolidated Requests" if approved_only else "Potential Duplicate Enhancement Requests") + "</h3>", unsafe_allow_html=True)
     merged_ids = {rid for row in state["consolidated"].values() for rid in row["Source IDs"]}
@@ -1432,10 +1509,40 @@ def show_editor(rows, state, dataset_id, weights):
     for col in ("Request Description", "Reason/ Rationale"):
         builder.configure_column(col, flex=1, minWidth=280, suppressSizeToFit=False)
     builder.configure_grid_options(onGridReady=JsCode("function(p){p.api.applyColumnState({state:[{colId:'Request Description',flex:1},{colId:'Reason/ Rationale',flex:1}]});}"), stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
+    builder.configure_grid_options(onGridReady=JsCode("""function(p) {
+        p.api.applyColumnState({state:[{colId:'Request Description',flex:1},{colId:'Reason/ Rationale',flex:1}]});
+        var mq=window.matchMedia('(max-width:600px)');
+        var defs=p.api.getColumnDefs();
+        var widths={'Request ID':108,'Customer':112,'Customer Tier':78,'Votes':64};
+        var style=document.createElement('style');
+        style.textContent=`@media(max-width:600px){
+          .ag-header-cell-text{font-size:16px!important;font-weight:700!important;}
+          .ag-header-cell,.ag-cell{padding-inline:2px!important;}
+          .ag-body-horizontal-scroll,.ag-body-horizontal-scroll-viewport{min-height:34px!important;height:34px!important;max-height:34px!important;}
+          .ag-body-horizontal-scroll-viewport{overflow-x:scroll!important;scrollbar-color:#344e65 #dce6ed;}
+          .ag-body-horizontal-scroll-viewport::-webkit-scrollbar{height:32px;}
+          .ag-body-horizontal-scroll-viewport::-webkit-scrollbar-thumb{background:#344e65;border:2px solid #dce6ed;border-radius:7px;}
+          .ag-body-horizontal-scroll-viewport::-webkit-scrollbar-track{background:#dce6ed;}
+        }`;
+        document.head.appendChild(style);
+        function resize(){
+          if(p.api.stopEditing) p.api.stopEditing();
+          var updated=defs.map(function(d){
+            if(!mq.matches || !Object.prototype.hasOwnProperty.call(widths,d.field)) return d;
+            var n=Object.assign({},d,{width:widths[d.field],minWidth:widths[d.field]});
+            if(d.field==='Request ID') Object.assign(n,{wrapText:true,autoHeight:true});
+            return n;
+          });
+          if(p.api.setGridOption) p.api.setGridOption('columnDefs',updated); else p.api.setColumnDefs(updated);
+        }
+        if(mq.matches) resize();
+        mq.addEventListener('change',resize);
+    }"""))
     st.markdown('<div style="height:36px"></div>', unsafe_allow_html=True)
     st.markdown('<h3 style="text-align:center;font-size:28px;color:#142D4E;margin:0;padding:0;">Enhancement Backlog</h3>', unsafe_allow_html=True)
     priority_legend(True)
     st.markdown('<div style="height:12px"></div>', unsafe_allow_html=True)
+    st.markdown('<style>.inventory-mobile-hint{display:none}@media(max-width:600px){.inventory-mobile-hint{display:block;text-align:center;font-size:14px;font-weight:700;color:#142D4E;}}</style><div class="inventory-mobile-hint">← Swipe to view additional columns →</div>', unsafe_allow_html=True)
     response = AgGrid(table.copy(), gridOptions=builder.build(), custom_css={".editable-header .ag-header-cell-text": {"color":"#153F80 !important", "font-weight":"700", "font-size":"15px"}, ".editable-value": {"color":"#153F80 !important", "font-weight":"700", "font-size":"16px"}, ".two-line-header .ag-header-cell-text": {"white-space": "pre-line !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px", "justify-content": "center", "text-align": "center"}, ".ag-header-cell-text": {"text-align": "center", "font-weight": "700", "white-space": "normal", "text-overflow": "clip"}, ".ag-root-wrapper": {"border-radius": "10px", "overflow": "hidden"}, ".ag-cell": {"text-align": "center !important", "align-content": "center"}, ".ag-cell-wrapper": {"justify-content": "center", "align-items": "center"}, ".ag-cell-value": {"text-align": "center", "width": "100%"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, data_return_mode=DataReturnMode.AS_INPUT, update_on=["cellValueChanged"], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=None, fit_columns_on_grid_load=False, key=f"inventory_{editor_key}")
     edited = pd.DataFrame(response.data).copy() if response.data is not None else table.copy()
     st.markdown('<div style="height:24px"></div>', unsafe_allow_html=True)
@@ -1621,6 +1728,7 @@ def priority_weights(dataset_id, state):
     defaults = [30, 25, 15, 30]
     keys = [f"weight_{dataset_id}_{i}" for i in range(4)]
 
+    st.markdown('<style>@media(max-width:600px){.st-key-weight_controls [data-testid="stHorizontalBlock"]{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:12px!important;}.st-key-weight_controls [data-testid="stColumn"]{width:100%!important;min-width:0!important;max-width:100%!important;}.st-key-weight_controls [data-testid="stWidgetLabel"] p{font-size:15px!important;min-height:40px;display:flex;align-items:center;justify-content:center;}}</style>',unsafe_allow_html=True)
     with st.container(key="weight_controls"):
         cols = st.columns(4)
         weights = [cols[i].number_input(label, 0, 100, default, key=keys[i])
@@ -1759,6 +1867,42 @@ def show_dashboard_drilldown(active, labels, ranked, groups, drill_key, rows=Non
     table = pd.DataFrame(records).reindex(columns=columns).sort_values("Rank",na_position="last")
     builder = GridOptionsBuilder.from_dataframe(table)
     format_grid(builder, table.columns)
+    # V44.5: responsive drill-down grid, inside the AgGrid iframe.
+    builder.configure_grid_options(onGridReady=JsCode("""function(p) {
+        var mq = window.matchMedia('(max-width: 600px)');
+        var original = {'Request ID':145,'Rank':75,'Priority Score':90};
+        var compact = {'Request ID':116,'Rank':58,'Priority Score':76};
+        var defs = p.api.getColumnDefs();
+        var style = document.createElement('style');
+        style.textContent = `@media (max-width:600px) {
+            .ag-header-cell-text {font-size:16px!important;font-weight:700!important;}
+            .ag-header-cell {padding-inline:2px!important;}
+            .ag-cell {padding-inline:2px!important;}
+            .ag-header-cell[col-id="Rank"] .ag-header-cell-text {white-space:nowrap!important;overflow-wrap:normal!important;}
+            .ag-header-cell[col-id="Rank"] .ag-header-icon {margin-inline:0!important;}
+            .ag-cell[col-id="Request ID"] .ag-cell-value {white-space:normal!important;overflow-wrap:anywhere!important;text-overflow:clip!important;}
+            .ag-body-horizontal-scroll {min-height:30px!important;height:30px!important;max-height:30px!important;}
+            .ag-body-horizontal-scroll-viewport {min-height:30px!important;height:30px!important;overflow-x:scroll!important;scrollbar-width:auto;scrollbar-color:#526b80 #dce6ed;}
+            .ag-body-horizontal-scroll-viewport::-webkit-scrollbar {height:28px;}
+            .ag-body-horizontal-scroll-viewport::-webkit-scrollbar-thumb {background:#526b80;border:3px solid #dce6ed;border-radius:8px;}
+            .ag-body-horizontal-scroll-viewport::-webkit-scrollbar-track {background:#dce6ed;}
+        }`;
+        document.head.appendChild(style);
+        function resize() {
+            var widths = mq.matches ? compact : original;
+            var updated = defs.map(function(d) {
+                if (!Object.prototype.hasOwnProperty.call(widths,d.field)) return d;
+                var next = Object.assign({},d,{width:widths[d.field],minWidth:widths[d.field]});
+                if (mq.matches && d.field === "Request ID") Object.assign(next,{wrapText:true,autoHeight:true});
+                return next;
+            });
+            if (p.api.setGridOption) p.api.setGridOption('columnDefs',updated);
+            else if (p.api.setColumnDefs) p.api.setColumnDefs(updated);
+        }
+        if (mq.matches) resize();
+        mq.addEventListener('change',resize);
+    }"""))
+    st.markdown('<style>.mobile-grid-hint{display:none}@media(max-width:600px){.mobile-grid-hint{display:block;text-align:center;font-size:14px;font-weight:700;color:#142D4E;margin:0;}}</style><div class="mobile-grid-hint">← Swipe to view additional columns →</div>', unsafe_allow_html=True)
     AgGrid(table, gridOptions=builder.build(), custom_css={".two-line-header .ag-header-cell-text": {"white-space": "pre !important", "word-break": "normal", "overflow-wrap": "normal", "line-height": "1.15"}, ".ag-header-cell-label": {"gap": "2px", "justify-content": "center", "text-align": "center"}, ".ag-header-cell-text": {"text-align": "center", "font-weight": "700"}, ".ag-root-wrapper": {"border-radius": "10px", "overflow": "hidden"}, ".ag-cell": {"text-align": "center !important", "align-content": "center"}, ".ag-cell-wrapper": {"justify-content": "center", "align-items": "center"}, ".ag-cell-value": {"text-align": "center", "width": "100%"}, ".ag-header-cell": {"padding-left": "4px", "padding-right": "4px"}}, update_mode=GridUpdateMode.NO_UPDATE, update_on=[], allow_unsafe_jscode=True, enable_enterprise_modules=False, height=None, fit_columns_on_grid_load=False, key="dashboard_grid_"+str(selection)+hashlib.sha256(table.to_json().encode()).hexdigest())
 
     if kind == "metric" and selected == "consolidations":
@@ -1857,8 +2001,8 @@ def show_engineering_matrix(rows, state):
     if not areas.empty:
         chart_key = drill_key+"_area_"+str(st.session_state.get(drill_key+"_area_revision",0))
         area_pick = alt.selection_point(name="area_pick", fields=["Functional Area"], toggle=False, clear=False)
-        def select_area():
-            event = st.session_state.get(chart_key, {})
+        def select_area(selection_key=chart_key):
+            event = st.session_state.get(selection_key, {})
             values = event.get("selection", {}).get("area_pick", [])
             if values:
                 area = values[-1].get("Functional Area")
@@ -1868,7 +2012,36 @@ def show_engineering_matrix(rows, state):
         st.markdown('<p style="text-align:center;font-size:18px;font-weight:700;color:#142D4E;margin:0;">Select a functional area bar to view matching requests below.</p>', unsafe_allow_html=True)
         chart = alt.Chart(areas).mark_bar(color="#5485B5", cursor="pointer").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=17,labelFontWeight="bold",labelLimit=460), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*36))
         chart = chart.add_params(area_pick).configure(background="transparent")
-        st.altair_chart(chart, use_container_width=True, key=chart_key, on_select=select_area, selection_mode="area_pick")
+        st.markdown("""<style>
+        .st-key-functional_area_mobile {display:none!important;}
+        @media(max-width:600px){
+            .st-key-functional_area_desktop {display:none!important;}
+            .st-key-functional_area_mobile {display:flex!important;}
+        }
+        </style>""", unsafe_allow_html=True)
+        with st.container(key="functional_area_desktop"):
+            st.altair_chart(chart, use_container_width=True, key=chart_key, on_select=select_area, selection_mode="area_pick")
+        mobile_key = chart_key + "_mobile"
+        mobile_pick = alt.selection_point(name="area_pick", fields=["Functional Area"], toggle=False, clear=False)
+        area_order = areas["Functional Area"].tolist()
+        max_requests = int(areas["Requests"].max())
+        base = alt.Chart(areas).encode(
+            y=alt.Y("Functional Area:N", sort=area_order, axis=None, title=None),
+            tooltip=["Functional Area", "Requests"])
+        scale = alt.Scale(domain=[0, max_requests * 1.16], nice=False)
+        bars = base.mark_bar(color="#5485B5", size=22, cursor="pointer").encode(
+            x=alt.X("Requests:Q", scale=scale, axis=None, title=None))
+        names = base.mark_text(align="left", baseline="bottom", dy=-15,
+                               fontSize=14, fontWeight="bold", color="#142D4E", cursor="pointer").encode(
+            x=alt.value(2), text="Functional Area:N")
+        counts = base.mark_text(align="left", dx=5, fontSize=14, fontWeight="bold",
+                                color="#142D4E", cursor="pointer").encode(
+            x=alt.X("Requests:Q", scale=scale, axis=None), text="Requests:Q")
+        mobile_chart = (bars + names + counts).add_params(mobile_pick).properties(
+            height=alt.Step(62)).configure(background="transparent").configure_view(stroke=None)
+        with st.container(key="functional_area_mobile"):
+            st.altair_chart(mobile_chart, use_container_width=True, key=mobile_key,
+                            on_select=lambda: select_area(mobile_key), selection_mode="area_pick")
     if st.session_state.get(drill_key, (None,))[0] == "area":
         show_dashboard_drilldown(active, labels, ranked, groups, drill_key)
     st.markdown('<div style="height:32px"></div>', unsafe_allow_html=True)
@@ -1983,7 +2156,7 @@ st.markdown('\n<style>\n.centered-summary-metric {width:100%;display:flex;flex-d
 if "access_panel_open" not in st.session_state:
     st.session_state.access_panel_open = False
 with st.container(key="access_panel_toggle"):
-    if st.button("Close access panel" if st.session_state.access_panel_open else "☰ Access", key="access_panel_button"):
+    if st.button("«" if st.session_state.access_panel_open else "»", key="access_panel_button", help="Collapse access panel" if st.session_state.access_panel_open else "Expand access panel"):
         st.session_state.access_panel_open = not st.session_state.access_panel_open
         st.rerun()
 access_panel = st.container(key="application_access_panel")
@@ -1991,7 +2164,13 @@ panel_display = "flex" if st.session_state.access_panel_open else "none"
 st.markdown(f"""<style>
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] {{display:none!important;}}
 .st-key-access_panel_toggle {{position:fixed!important;top:3.8rem;left:0.7rem;width:fit-content!important;z-index:1001;}}
+.st-key-access_panel_toggle button {{min-width:44px!important;min-height:44px!important;padding:0!important;background:transparent!important;border:0!important;box-shadow:none!important;}}
+.st-key-access_panel_toggle button p {{font-size:26px!important;line-height:1!important;color:#142D4E!important;font-weight:700!important;}}
 .st-key-application_access_panel {{display:{panel_display}!important;position:fixed!important;top:7rem;left:0.7rem;width:min(350px,calc(100vw - 1.4rem))!important;max-height:calc(100dvh - 8rem)!important;overflow-y:auto!important;overflow-x:hidden!important;overscroll-behavior:contain;padding:1rem;background:#F0F4F8;border:1px solid #9EB5C6;border-radius:10px;box-shadow:0 4px 18px #0003;z-index:1000;}}
+@media (max-width:600px) {{
+.st-key-access_panel_toggle {{top:0!important;left:0.5rem!important;}}
+.st-key-application_access_panel {{top:3rem!important;max-height:calc(100dvh - 4rem)!important;}}
+}}
 </style>""", unsafe_allow_html=True)
 admin_access()
 share_visitor_geography(analytics_session())
@@ -2005,6 +2184,49 @@ if st.session_state.get("navigation") == "Enhancement Request Prioritization (Re
 if st.session_state.get("navigation") not in pages + [MAIN_MENU]:
     st.session_state["navigation"] = MAIN_MENU
 page = st.session_state["navigation"]
+# V44.10: mobile expander touch targets and explicit chevrons.
+st.markdown("""<style>
+@media (max-width:600px) {
+    [data-testid="stExpander"] > details > summary {
+        min-height:56px!important; width:100%!important;
+        padding:10px 12px!important; gap:12px!important;
+        box-sizing:border-box!important; align-items:center!important;
+        cursor:pointer; list-style:none!important;
+    }
+    [data-testid="stExpander"] > details > summary::-webkit-details-marker {display:none;}
+    [data-testid="stExpander"] > details > summary [data-testid="stIconMaterial"],
+    [data-testid="stExpander"] > details > summary > svg {display:none!important;}
+    [data-testid="stExpander"] > details > summary::before {
+        content:""; display:block; flex:0 0 14px; width:14px; height:14px;
+        border-right:3px solid #142D4E; border-bottom:3px solid #142D4E;
+        transform:rotate(45deg); margin:0 5px 5px 3px;
+    }
+    [data-testid="stExpander"] > details[open] > summary::before {
+        transform:rotate(225deg); margin-top:7px;
+    }
+    [data-testid="stExpander"] > details > summary:focus-visible {
+        outline:2px solid #153F80; outline-offset:-2px;
+    }
+    [class*="st-key-duplicate_group_"] [data-testid="stExpander"] > details > summary {
+        width:100%!important; min-height:56px!important;
+    }
+}
+</style>""", unsafe_allow_html=True)
+# V44.4: recover horizontal space on data-oriented pages only.
+if page in ("Executive Dashboard", "Engineering Request Priority", "Enhancement Request Inventory (editable)", "Duplicate Request Handling", "Request Revision History", "Visitor Analytics", "Feedback Management"):
+    st.markdown("""<style>
+    @media (max-width:600px) {
+        [data-testid="stMainBlockContainer"] {
+            padding-left:0!important;
+            padding-right:0!important;
+            max-width:100%!important;
+        }
+        [data-testid="stMainBlockContainer"] :is([data-testid="stCustomComponentV1"],[data-testid="stDataFrame"]) {
+            max-width:100%!important;
+            min-width:0!important;
+        }
+    }
+    </style>""", unsafe_allow_html=True)
 if page in ("Add New Enhancement Request", "Provide Application Feedback"):
     st.markdown("""<style>
 /* Explicitly style the rendered BaseWeb value, not only its outer wrapper. */
@@ -2030,10 +2252,10 @@ if page in ("Add New Enhancement Request", "Provide Application Feedback"):
 if is_admin():
     access_panel.button("Feedback Management", key="admin_feedback_nav", on_click=navigate, args=("Feedback Management",))
 if page == MAIN_MENU:
-    st.markdown('<h1 style="text-align:center;font-size:2.75rem;color:#142D4E;">AI-Powered WFM Enhancement Priorities App</h1>', unsafe_allow_html=True)
-    st.markdown("<div style='height:32px'></div>", unsafe_allow_html=True)
+    st.markdown('<h1 class="mobile-landing-title" style="text-align:center;font-size:2.75rem;color:#142D4E;">AI-Powered WFM Enhancement Priorities App</h1>', unsafe_allow_html=True)
+    st.markdown("<div class='landing-spacer' style='height:32px'></div>", unsafe_allow_html=True)
     st.button("**Introduction**  \nWhat is AI doing here that Excel couldn't do?", key="menu_0", on_click=navigate, args=(INTRODUCTION,), use_container_width=False)
-    st.markdown("<div style='height:32px'></div><h3 style='text-align:center;font-size:29.33px;font-weight:700'>Navigation Menu</h3>", unsafe_allow_html=True)
+    st.markdown("<div class='landing-spacer' style='height:32px'></div><h3 class='landing-nav-heading' style='text-align:center;font-size:29.33px;font-weight:700'>Navigation Menu</h3>", unsafe_allow_html=True)
     st.markdown("""<style>
     :is(.st-key-menu_6,.st-key-menu_7,.st-key-menu_8) button {
         background:transparent!important;border:0!important;box-shadow:none!important;
@@ -2048,12 +2270,31 @@ if page == MAIN_MENU:
         outline:2px solid #153F80!important;outline-offset:3px;
     }
     :is(.st-key-menu_6,.st-key-menu_7,.st-key-menu_8) button:hover p {color:#142D4E!important;}
+
+    @media (max-width: 600px) {
+        
+
+
+        [data-testid="stMainBlockContainer"]:has(.mobile-landing-title) {padding-top:3.5rem!important;padding-bottom:1rem!important;}
+        [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .mobile-landing-title) {gap:7px!important;}
+        .mobile-landing-title {font-size:2rem!important;line-height:1.12!important;padding:0!important;margin:0!important;}
+        .landing-spacer {height:16px!important;}
+        .landing-support-spacer {height:18px!important;}
+        .landing-nav-heading {font-size:22px!important;line-height:1.2!important;padding:4px 0!important;margin:0!important;}
+        [class*="st-key-menu_"] button {min-height:48px!important;padding:7px 12px!important;}
+        [class*="st-key-menu_"] button p {font-size:18px!important;line-height:1.2!important;}
+        .st-key-menu_0 button {padding:8px 12px!important;}
+        .st-key-menu_0 button p {font-size:16px!important;line-height:1.25!important;}
+        .st-key-menu_0 button strong {font-size:20px!important;}
+        :is(.st-key-menu_6,.st-key-menu_7,.st-key-menu_8) button {min-height:44px!important;padding:0 4px!important;}
+        :is(.st-key-menu_6,.st-key-menu_7,.st-key-menu_8) button p {font-size:17px!important;}
+    }
     </style>""", unsafe_allow_html=True)
     supporting_pages = ("Request Revision History", "Visitor Analytics", "Provide Application Feedback")
     core_pages = [p for p in pages[1:] if p not in supporting_pages and p != "Feedback Management"]
     for i, destination in enumerate(core_pages, start=1):
         st.button(destination, key=f"menu_{i}", on_click=navigate, args=(destination,), use_container_width=False)
-    st.markdown("<div style='height:44px'></div>", unsafe_allow_html=True)
+    st.markdown("<div class='landing-support-spacer' style='height:44px'></div>", unsafe_allow_html=True)
     for i, destination in enumerate(supporting_pages, start=6):
         st.button(destination, key=f"menu_{i}", on_click=navigate, args=(destination,), use_container_width=False)
     st.stop()
@@ -2200,6 +2441,9 @@ try:
     if is_admin() and page == "Enhancement Request Inventory (editable)":
         if st.session_state.pop("sync_success", False):
             st.success("Backlog synchronization completed.")
+        if st.session_state.get("customer_rename_notice"):
+            st.success(st.session_state.pop("customer_rename_notice"))
+        show_customer_rename()
         show_backlog_sync(dataset_id)
         with st.container(key="admin_ai_center"), st.expander("AI Analysis Administration", expanded=False):
             st.markdown("### Outstanding Requests")

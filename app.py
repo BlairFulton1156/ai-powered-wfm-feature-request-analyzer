@@ -14,10 +14,13 @@ import smtplib
 import ssl
 import re
 from email.message import EmailMessage
+from email.headerregistry import Address
+from email.errors import HeaderParseError
 from pathlib import Path
 from contextlib import closing
 from openai import OpenAI
-from st_aggrid import AgGrid, GridOptionsBuilder, JsCode, DataReturnMode, GridUpdateMode
+from st_aggrid import AgGrid as _AgGrid, GridOptionsBuilder, JsCode, DataReturnMode, GridUpdateMode
+from html import escape as _escape_html
 
 st.set_page_config(
     page_title="AI-Powered WFM Enhancement Priorities App",
@@ -27,6 +30,240 @@ st.set_page_config(
 )
 
 st.markdown("<style>[data-testid='stMainBlockContainer'] {max-width: 100%; padding-left: 1rem; padding-right: 1rem; padding-top: 2rem;}</style>", unsafe_allow_html=True)
+
+# V45.17: compact spreadsheet columns and display-only Combined labels.
+APP_FONT_STACK = 'Aptos, "Segoe UI", Arial, Verdana, sans-serif'
+st.markdown("""
+<style>
+:root { --wfm-font: Aptos, "Segoe UI", Arial, Verdana, sans-serif; }
+html, body, .stApp, [data-testid="stSidebar"], [role="dialog"],
+[data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"],
+h1, h2, h3, h4, h5, h6, p, li, table, th, td, label,
+button, input, textarea, select, [role="combobox"], [role="option"],
+[data-baseweb="select"] div, [data-baseweb="select"] input,
+[data-baseweb="popover"] [role="option"],
+[data-testid="stMetricValue"], [data-testid="stMetricLabel"],
+[data-testid="stCaptionContainer"], [data-testid="stText"] {
+    font-family:var(--wfm-font)!important;
+}
+/* Data tables rendered as HTML, rather than inside the AG Grid iframe. */
+[data-testid="stMarkdownContainer"] :is(.visitor-detail,.merged-lineage,.geo-summary,.device-summary) :is(th,td) {
+    font-size:19px!important;line-height:1.27!important;padding:5px 8px!important;
+}
+[data-testid="stMarkdownContainer"] .dashboard-customers :is(th,td) {
+    font-size:21px!important;line-height:1.25!important;padding:5px 8px!important;
+}
+[data-testid="stMarkdownContainer"] :is(.visitor-detail,.merged-lineage,.geo-summary,.device-summary,.dashboard-customers) th {
+    font-weight:700!important;white-space:normal!important;
+}
+@media(max-width:600px){
+    [data-testid="stMarkdownContainer"] .visitor-detail :is(th,td) {padding:5px 5px!important;}
+}
+/* Leave Streamlit's icon fonts alone. */
+[data-testid="stDialog"] [role="dialog"],
+[role="dialog"]:has(.save-confirmation-content) {
+    width:76vw!important;
+    max-width:92vw!important;
+    min-height:50vh!important;
+    max-height:90vh!important;
+    border:2px solid #30744a!important;
+    border-radius:18px!important;
+    background:#fff!important;
+    box-shadow:0 20px 70px rgba(0,0,0,.35)!important;
+}
+[role="dialog"]:has(.save-confirmation-content) h2 {
+    color:#23683d!important;
+    font-size:clamp(25px,3vw,38px)!important;
+    text-align:center!important;
+    width:100%!important;
+}
+.save-confirmation-content {
+    text-align:center; color:#142D4E; padding:clamp(18px,5vh,52px) 12px 22px;
+    font-family:var(--wfm-font); overflow-wrap:anywhere;
+}
+.save-confirmation-check {
+    width:72px;height:72px;line-height:69px;margin:0 auto 18px;
+    border:3px solid #2e7d42;border-radius:50%;background:#e1f5e5;
+    font-size:49px;font-weight:700;color:#23683d;
+}
+.save-confirmation-message {
+    font-size:clamp(20px,2.3vw,28px);line-height:1.4;font-weight:700;
+    margin:0 auto 14px;max-width:780px;
+}
+.save-confirmation-details {
+    margin:4px auto 12px;max-width:730px;font-size:clamp(16px,1.8vw,21px);
+    line-height:1.45;white-space:pre-line;
+}
+.st-key-save_confirmation_ok [data-testid="stButton"] {
+    display:flex!important;justify-content:center!important;width:100%!important;
+}
+.st-key-save_confirmation_ok button {
+    background:#267344!important;color:white!important;
+    border:2px solid #18532e!important;border-radius:12px!important;
+    min-height:84px!important;width:min(420px,90%)!important;
+    margin:6px auto 22px!important;
+}
+.st-key-save_confirmation_ok button p {
+    font-size:30px!important;font-weight:800!important;line-height:1.1!important;
+    color:white!important;
+}
+@media(max-width:600px) {
+    [data-testid="stDialog"] [role="dialog"],
+    [role="dialog"]:has(.save-confirmation-content) {
+        width:94vw!important;max-width:94vw!important;min-height:40vh!important;
+    }
+    .save-confirmation-check {width:58px;height:58px;line-height:55px;font-size:40px;}
+    .st-key-save_confirmation_ok button {min-height:64px!important;width:85%!important;}
+    .st-key-save_confirmation_ok button p {font-size:26px!important;}
+}
+</style>
+""", unsafe_allow_html=True)
+
+
+GRID_TEXT_PX = 19          # 16px -> 19px: about 2.25 points larger.
+GRID_HEADER_PX = 19        # Bold, compact, consistent with the body.
+GRID_HEADER_HEIGHT = 54   # Two lines fit; autoHeaderHeight handles narrower widths.
+
+
+def display_request_id(value):
+    """Show the full Combined prefix without changing saved request IDs."""
+    return re.sub(r"^WFM-CONS-(\d+)$", r"WFM-COMBINED-\1", value) if isinstance(value, str) else value
+
+
+def display_status(value):
+    return "Combined" if value == "Consolidated" else value
+
+
+# AG Grid formatters only affect rendered/filter text, never the backing data.
+def request_id_grid_display():
+    return {
+        "valueFormatter": JsCode(r"function(p){return typeof p.value==='string' ? p.value.replace(/^WFM-CONS-(\d+)$/, 'WFM-COMBINED-$1') : p.value;}"),
+        "filterValueGetter": JsCode(r"function(p){var v=p.data && p.data['Request ID'];return typeof v==='string' ? v.replace(/^WFM-CONS-(\d+)$/, 'WFM-COMBINED-$1') : v;}"),
+        "useValueFormatterForExport": False,
+    }
+
+
+def status_grid_display():
+    return {
+        "valueFormatter": JsCode("function(p){return p.value==='Consolidated'?'Combined':p.value;}"),
+        "filterValueGetter": JsCode("function(p){var v=p.data && p.data.Status;return v==='Consolidated'?'Combined':v;}"),
+        "useValueFormatterForExport": False,
+    }
+
+
+def AgGrid(*args, **kwargs):
+    """Apply the shared larger type and economical header spacing to every grid."""
+    custom_css = kwargs.get("custom_css", {})
+    custom_css = {selector: dict(props) for selector, props in custom_css.items()}
+    for selector in (".ag-root-wrapper", ".ag-cell", ".ag-header-cell-text",
+                     ".ag-input-field-input", ".ag-menu", ".ag-body"):
+        custom_css.setdefault(selector, {}).update({
+            "--ag-font-family": APP_FONT_STACK,
+            "font-family": APP_FONT_STACK + " !important",
+        })
+    custom_css[".ag-root-wrapper"].update({
+        "--ag-font-size": f"{GRID_TEXT_PX}px",
+        "--ag-header-font-size": f"{GRID_HEADER_PX}px",
+        "--ag-cell-horizontal-padding": "3px",
+    })
+    for selector in (".ag-cell", ".editable-value", ".ag-input-field-input",
+                     ".ag-select-list", ".ag-rich-select-list"):
+        custom_css.setdefault(selector, {})["font-size"] = f"{GRID_TEXT_PX}px !important"
+    custom_css[".ag-cell"].update({
+        "line-height": "1.3 !important", "padding-top": "4px !important",
+        "padding-bottom": "4px !important", "padding-left": "3px !important",
+        "padding-right": "3px !important",
+    })
+    for selector in (".ag-header-cell-text", ".editable-header .ag-header-cell-text",
+                     ".two-line-header .ag-header-cell-text"):
+        custom_css.setdefault(selector, {}).update({
+            "font-size": f"{GRID_HEADER_PX}px !important", "font-weight": "700 !important",
+            "line-height": "1.12 !important", "text-align": "center",
+        })
+    custom_css[".ag-header-cell-text"].update({
+        "white-space": "normal !important", "word-break": "normal",
+        "overflow-wrap": "normal",
+    })
+    custom_css[".two-line-header .ag-header-cell-text"].update({
+        "white-space": "pre-line !important",
+    })
+    custom_css.setdefault(".ag-header-cell", {}).update({
+        "padding-left": "3px !important", "padding-right": "3px !important",
+        "padding-top": "2px !important", "padding-bottom": "2px !important",
+    })
+    custom_css.setdefault(".ag-header-cell-label", {}).update({
+        "gap": "2px !important", "justify-content": "center",
+    })
+    custom_css.setdefault(".ag-header-icon", {}).update({"margin-inline": "0 !important"})
+    custom_css.setdefault(".ag-cell-wrap-text", {}).update({"overflow-wrap": "anywhere"})
+    for selector in ('.ag-cell[col-id="Status"]', '.ag-cell[col-id="Status"] .ag-cell-value'):
+        custom_css.setdefault(selector, {}).update({
+            "white-space": "normal !important", "overflow-wrap": "normal !important",
+            "word-break": "normal !important",
+        })
+    kwargs["custom_css"] = custom_css
+    return _AgGrid(*args, **kwargs)
+
+
+def queue_save_confirmation(message, details=""):
+    """Call only after a user-initiated change has been committed."""
+    st.session_state.setdefault("_wfm_save_confirmations", []).append(
+        (str(message), str(details))
+    )
+
+
+def _confirmation_dialog_body(entries):
+    content = "".join(
+        '<div class="save-confirmation-message">' + _escape_html(message) + '</div>'
+        + ('<div class="save-confirmation-details">' + _escape_html(details) + '</div>' if details else '')
+        for message, details in entries
+    )
+    st.markdown('<div class="save-confirmation-content" role="status">'
+                '<div class="save-confirmation-check" aria-hidden="true">✓</div>'
+                + content + '</div>', unsafe_allow_html=True)
+    with st.container(key="save_confirmation_ok"):
+        if st.button("OK", key="wfm_save_confirmation_ok", type="primary", use_container_width=True):
+            st.session_state.pop("_wfm_save_confirmations", None)
+            st.session_state.pop("_wfm_feedback_confirmation", None)
+            st.rerun()
+
+
+@st.dialog("Changes Saved Successfully", width="large", dismissible=False)
+def _save_confirmation_dialog(entries):
+    _confirmation_dialog_body(entries)
+
+
+@st.dialog("Feedback Sent Successfully", width="large", dismissible=False)
+def _feedback_confirmation_dialog(entries):
+    _confirmation_dialog_body(entries)
+
+
+def queue_feedback_confirmation(feedback_id):
+    queue_save_confirmation("Thank you for your feedback.", f"Reference #{feedback_id}.")
+    st.session_state["_wfm_feedback_confirmation"] = True
+
+
+def render_save_confirmation():
+    # Session-local; retain until the user explicitly acknowledges the modal.
+    # Never persist user notifications to the shared SQLite backlog.
+    entries = st.session_state.get("_wfm_save_confirmations", [])
+    if entries:
+        if st.session_state.get("_wfm_feedback_confirmation"):
+            _feedback_confirmation_dialog(entries)
+        else:
+            _save_confirmation_dialog(entries)
+
+
+def queue_analysis_confirmation(notice, name):
+    if not notice or not notice.get("completed"):
+        return
+    completed, total = notice["completed"], notice["total"]
+    if completed == total:
+        queue_save_confirmation(f"{name} saved for {completed} of {total} requests.")
+    else:
+        queue_save_confirmation(f"{name} saved for {completed} of {total} requests.",
+                                "Some requests remain incomplete. Review the analysis status and retry outstanding requests.")
+
 # Embedded global background; no additional deployment asset required.
 LANDING_BACKGROUND = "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"
 
@@ -351,9 +588,9 @@ def show_session_details(sessions, events):
 .visitor-detail-wrap::-webkit-scrollbar{height:32px}
 .visitor-detail-wrap::-webkit-scrollbar-thumb{background:#486c89;border:3px solid #dce8ef;border-radius:8px}
 .visitor-detail-wrap::-webkit-scrollbar-track{background:#dce8ef}
-.visitor-detail{min-width:590px;table-layout:fixed}
+.visitor-detail{min-width:650px;table-layout:fixed}
 .visitor-detail th,.visitor-detail td{overflow-wrap:normal!important;word-break:normal!important;padding:8px 6px!important}
-.visitor-detail th:nth-child(1){width:155px}.visitor-detail th:nth-child(2){width:85px}.visitor-detail th:nth-child(3){width:130px}.visitor-detail th:nth-child(4){width:110px}.visitor-detail th:nth-child(5){width:110px}
+.visitor-detail th:nth-child(1){width:160px}.visitor-detail th:nth-child(2){width:95px}.visitor-detail th:nth-child(3){width:135px}.visitor-detail th:nth-child(4){width:125px}.visitor-detail th:nth-child(5){width:135px}
 }</style><div class='visitor-detail-hint'>← Swipe to view additional columns →</div><div class='visitor-detail-wrap'><table class='visitor-detail'><thead><tr>"""+headings+"</tr></thead><tbody>"+body+"</tbody></table></div>",unsafe_allow_html=True)
 
     safe_export = detail.copy()
@@ -385,22 +622,46 @@ def show_api_expenditure(sessions, events):
         st.warning("API pricing configuration is invalid.")
 
 
+# V45.19: Keep Gmail as the authenticated sender; deliver feedback to Hotmail
+# and copy the submitter when they provide a distinct, valid email address.
+def valid_feedback_email(value):
+    if not value or len(value) > 254:
+        return False
+    if not re.fullmatch(r"[^\s@<>,;:()]+@[^\s@<>,;:()]+\.[^\s@<>,;:()]+", value):
+        return False
+    try:
+        return Address(addr_spec=value).addr_spec == value
+    except (ValueError, TypeError, HeaderParseError):
+        return False
+
+
 def send_feedback_email(feedback_id, category, comments, reply_email, actor):
     sender = os.environ.get("WFM_FEEDBACK_SMTP_USER", "bfulton154@gmail.com")
     password = os.environ.get("WFM_FEEDBACK_SMTP_PASSWORD", "")
+    recipient = "fultonrb@hotmail.com"
     if not password:
         return "Not configured"
+    if reply_email and not valid_feedback_email(reply_email):
+        return "Invalid reply email"
+    copy_requested = bool(reply_email and reply_email.casefold() != recipient.casefold())
     msg = EmailMessage()
     msg["From"] = sender
-    msg["To"] = "bfulton154@gmail.com"
+    msg["To"] = recipient
     msg["Subject"] = f"WFM Analyzer feedback #{feedback_id}: {category}"
     if reply_email:
-        msg["Reply-To"] = reply_email
+        msg["Reply-To"] = Address(addr_spec=reply_email)
+    if copy_requested:
+        msg["Cc"] = Address(addr_spec=reply_email)
     msg.set_content(f"Feedback ID: {feedback_id}\nCategory: {category}\nVisitor: {actor}\nReply email: {reply_email or 'Not supplied'}\n\n{comments}")
     try:
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=10, context=ssl.create_default_context()) as smtp:
             smtp.login(sender, password)
-            smtp.send_message(msg)
+            refusals = smtp.send_message(msg)
+        refused = {address.casefold() for address in refusals}
+        if recipient.casefold() in refused:
+            return "Administrator delivery failed; copy sent" if copy_requested and reply_email.casefold() not in refused else "Delivery failed"
+        if copy_requested:
+            return "Sent; copy failed" if reply_email.casefold() in refused else "Sent (with copy)"
         return "Sent"
     except (OSError, smtplib.SMTPException, ValueError):
         return "Delivery failed"
@@ -423,7 +684,7 @@ def display_pacific_timestamps(table):
 def show_feedback(dataset_id):
     with st.container(key="feedback_layout"):
         
-        st.markdown('<p style="font-size:18px;color:#142D4E;text-align:center;line-height:1.5">Help improve this application. Feedback is private to the administrator. Please do not include confidential information. Email is optional and used to respond to your feedback.</p>', unsafe_allow_html=True)
+        st.markdown('<p style="font-size:18px;color:#142D4E;text-align:center;line-height:1.5">Help improve this application. Feedback is private to the administrator. Please do not include confidential information. Enter your email to receive a copy of your feedback and enable a response.</p>', unsafe_allow_html=True)
         with st.form("feedback_form", clear_on_submit=True, border=False):
             category = st.selectbox("Feedback Category", ["General Feedback", "Defect / Technical Issue", "Enhancement Suggestion", "AI Analysis Accuracy", "Usability / User Experience"])
             comments = st.text_area("Comments", max_chars=5000, height=140)
@@ -435,7 +696,7 @@ def show_feedback(dataset_id):
         if not comments:
             st.error("Please enter your comments.")
             return
-        if reply_email and not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", reply_email):
+        if reply_email and not valid_feedback_email(reply_email):
             st.error("Please enter a valid email address or leave it blank.")
             return
         actor = "Master Administrator" if is_admin() else "Visitor " + st.session_state.setdefault("audit_session", uuid.uuid4().hex[:12])
@@ -450,7 +711,7 @@ def show_feedback(dataset_id):
         with closing(connect_db()) as conn, conn:
             conn.execute("UPDATE feedback SET email_status=? WHERE id=?", (status,feedback_id))
         analytics_event("Feedback submitted")
-        st.success(f"Thank you. Your feedback has been saved (reference #{feedback_id}).")
+        queue_feedback_confirmation(feedback_id)
         if is_admin() and os.environ.get("WFM_FEEDBACK_SMTP_PASSWORD"):
             st.caption(f"Email notification: {status}")
 
@@ -465,7 +726,7 @@ def show_feedback_management():
         table = pd.read_sql_query("SELECT id AS Reference, timestamp AS 'Date and Time (UTC)', actor AS Visitor, category AS Category, comments AS Comments, reply_email AS 'Reply Email', email_status AS 'Email Status' FROM feedback ORDER BY id DESC LIMIT 1000", conn)
     table = display_pacific_timestamps(table)
     if not os.environ.get("WFM_FEEDBACK_SMTP_PASSWORD"):
-        table = table.drop(columns=["Email Status"])
+        st.caption("Email notifications are not configured in this environment. Feedback submissions are still recorded here.")
     if table.empty:
         st.info("No feedback submitted yet.")
     else:
@@ -526,13 +787,18 @@ def show_audit(dataset_id):
         st.info("No audit events recorded yet.")
     else:
         builder = GridOptionsBuilder.from_dataframe(table)
-        builder.configure_default_column(resizable=True,sortable=True,filter=True,wrapText=True,autoHeight=True,wrapHeaderText=False,cellStyle={"textAlign":"center","lineHeight":"1.45"})
-        for name,width in zip(table.columns,[255,135,145,135,120,145,125,235]):
-            builder.configure_column(name,width=width,minWidth=width,flex=0)
-        builder.configure_grid_options(headerHeight=72,domLayout="normal",suppressColumnVirtualisation=True)
+        builder.configure_default_column(resizable=True,sortable=True,filter=True,wrapText=True,autoHeight=True,wrapHeaderText=True,autoHeaderHeight=True,cellStyle={"textAlign":"center","lineHeight":"1.3"})
+        for name,width in zip(table.columns,[260,135,145,125,110,135,125,220]):
+            opts = {"width":width,"minWidth":width,"flex":0}
+            if name in ("Modified By","Request ID","Previous Value","New Value"):
+                opts.update(headerName=name.replace(" ","\n",1),headerClass="two-line-header")
+            if name == "Request ID":
+                opts.update(request_id_grid_display())
+            builder.configure_column(name,**opts)
+        builder.configure_grid_options(headerHeight=GRID_HEADER_HEIGHT,rowHeight=40,domLayout="normal",suppressColumnVirtualisation=True)
         with st.container(key="revision_history_center"):
             st.markdown('<style>.st-key-revision_history_center{max-width:1320px!important;margin-inline:auto!important;width:100%!important}</style>',unsafe_allow_html=True)
-            AgGrid(table,gridOptions=builder.build(),custom_css={".ag-root-wrapper":{"border-radius":"10px","--ag-font-size":"16px"},".ag-header-cell-label":{"justify-content":"center"},".ag-header-cell-text":{"text-align":"center","font-size":"17px !important","font-weight":"700","white-space":"nowrap"},".ag-cell":{"text-align":"center","align-content":"center","font-size":"16px !important"}},update_mode=GridUpdateMode.NO_UPDATE,update_on=[],height=min(650, max(200, 85 + 55 * len(table))),fit_columns_on_grid_load=False,key="revision_history_grid_v40")
+            AgGrid(table,gridOptions=builder.build(),custom_css={".ag-root-wrapper":{"border-radius":"10px","--ag-font-size":"16px"},".ag-header-cell-label":{"justify-content":"center"},".ag-header-cell-text":{"text-align":"center","font-size":"17px !important","font-weight":"700","white-space":"nowrap"},".ag-cell":{"text-align":"center","align-content":"center","font-size":"16px !important"}},update_mode=GridUpdateMode.NO_UPDATE,update_on=[],allow_unsafe_jscode=True,height=min(650, max(200, 85 + 55 * len(table))),fit_columns_on_grid_load=False,key="revision_history_grid_v40")
         st.caption("Showing up to 1,000 most recent events.")
 
 
@@ -595,7 +861,7 @@ def demo_baseline_action(dataset_id, action):
         else:
             raise ValueError("Unknown baseline action.")
         restored["editor_revision"] = max(restored.get("editor_revision",0), json.loads(workflow).get("editor_revision",0)) + 1
-        restored["edit_notice"] = "Public demo baseline restored." if action == "public" else "Original spreadsheet baseline restored."
+        restored.pop("edit_notice", None)
         conn.execute("UPDATE datasets SET workflow=? WHERE id=?", (json.dumps(restored, ensure_ascii=False, allow_nan=False), dataset_id))
         audit_event(conn,dataset_id,"Public baseline restored" if action == "public" else "Original import restored")
 
@@ -618,6 +884,11 @@ def demo_data_management(dataset_id):
                     st.warning("Confirm the action first.")
                     return
                 demo_baseline_action(dataset_id, action)
+                queue_save_confirmation({
+                    "capture": "Current public demo baseline saved.",
+                    "public": "Public demo baseline restored.",
+                    "original": "Original spreadsheet baseline restored.",
+                }[action])
                 # Clear stale widget values, retaining authentication and dataset selection.
                 for key in list(st.session_state):
                     if dataset_id in str(key):
@@ -1003,8 +1274,11 @@ def show_customer_rename():
         if st.button("Apply Customer Renames", disabled=not confirmed, key="rename_customer_apply"):
             try:
                 changed, backup = apply_customer_renames()
-                st.session_state["customer_rename_notice"] = f"Updated {changed} request customer fields across saved backlogs. Backup: {backup}"
-                st.rerun()
+                if changed:
+                    queue_save_confirmation(f"Updated {changed} request customer fields across saved backlogs.", f"Backup: {backup}")
+                    st.rerun()
+                else:
+                    st.info("No customer names needed updating.")
             except Exception as exc:
                 st.error("Customer renames not applied: " + str(exc))
 
@@ -1038,7 +1312,7 @@ def show_backlog_sync(dataset_id):
                     audit_changes(conn,dataset_id,records,target,updated)
                     audit_event(conn,dataset_id,"Approved backlog ratings synchronized")
                     conn.execute("UPDATE datasets SET workflow=? WHERE id=?",(json.dumps(updated,ensure_ascii=False,allow_nan=False),dataset_id))
-                st.session_state["sync_success"]=True
+                queue_save_confirmation("Backlog synchronization completed.", "Approved ratings and prioritization weights saved.")
                 st.rerun()
         except Exception as exc:
             st.error("Synchronization not applied: " + str(exc))
@@ -1177,7 +1451,10 @@ def show_duplicates(df, state, dataset_id, approved_only=False):
                         added += 1
                 state["groups"] = existing
                 checkpoint()
-                st.success(f"Detection returned {len(found)} group(s); {added} new recommendation(s). Previous decisions retained.")
+                if added:
+                    queue_save_confirmation(f"{added} new duplicate recommendation(s) saved.", f"Detection returned {len(found)} group(s). Previous decisions retained.")
+                else:
+                    st.info(f"Detection returned {len(found)} group(s); no new recommendations. Previous decisions retained.")
         except Exception as error:
             st.error(f"Duplicate detection failed ({type(error).__name__}). Previous results retained.")
     if state["groups"] is None:
@@ -1195,7 +1472,7 @@ def show_duplicates(df, state, dataset_id, approved_only=False):
         prefix = f"{dataset_id}_{n}"
         if n > 1:
             st.markdown('<div style="height:36px" aria-hidden="true"></div>', unsafe_allow_html=True)
-        with st.container(key=f"duplicate_group_{prefix}"), st.expander(f"Group {n} — {group['confidence']} confidence — {decision}", expanded=not approved_only):
+        with st.container(key=f"duplicate_group_{prefix}"), st.expander(f"Group {n} — {group['confidence']} confidence — {display_request_id(decision)}", expanded=not approved_only):
             with st.container(key=f"duplicate_comparison_{prefix}"):
                 st.markdown('<style>[class*="st-key-duplicate_comparison_"]{max-width:800px!important;width:100%!important;margin-inline:auto!important}</style>',unsafe_allow_html=True)
                 compact_duplicate_grid(pd.DataFrame(members)[["Request ID", "Customer", "Customer Tier", "Votes", "Request Description"]], f"duplicate_members_{prefix}", compact=True)
@@ -1204,7 +1481,7 @@ def show_duplicates(df, state, dataset_id, approved_only=False):
             if decision in state["consolidated"]:
                 from html import escape
                 st.markdown('<div style="height:16px" aria-hidden="true"></div>', unsafe_allow_html=True)
-                st.markdown(f'<div style="display:flex;justify-content:center"><div style="background:#D9EAD3;color:#246B35;font-size:22px;font-weight:700;border-radius:8px;padding:8px 16px;text-align:center;width:fit-content">Approved: {escape(str(decision))}</div></div>', unsafe_allow_html=True)
+                st.markdown(f'<div style="display:flex;justify-content:center"><div style="background:#D9EAD3;color:#246B35;font-size:22px;font-weight:700;border-radius:8px;padding:8px 16px;text-align:center;width:fit-content">Approved: {escape(str(display_request_id(decision)))}</div></div>', unsafe_allow_html=True)
                 with st.container(key=f"undo_center_{prefix}", horizontal=True, horizontal_alignment="center"):
                     undo_clicked = st.button("Undo Consolidation", key=f"undo_{prefix}")
                 if undo_clicked:
@@ -1214,6 +1491,7 @@ def show_duplicates(df, state, dataset_id, approved_only=False):
                     state["archived"].append(state["consolidated"].pop(decision))
                     state["decisions"][n] = "Pending"
                     checkpoint()
+                    queue_save_confirmation(f"Consolidation {display_request_id(decision)} undone.", f"{len(archived['Source IDs'])} source requests restored.")
                     st.rerun()
                 continue
             if any(r["Request ID"] in merged_ids for r in members):
@@ -1233,16 +1511,19 @@ def show_duplicates(df, state, dataset_id, approved_only=False):
                     rid = approve(state, members, requirement.strip())
                     state["decisions"][n] = rid
                     checkpoint()
+                    queue_save_confirmation(f"Consolidation {display_request_id(rid)} approved and saved.", f"{len(members)} source requests consolidated.")
                     st.rerun()
                 except ValueError as error:
                     st.error(str(error))
             if reject_clicked:
                 state["decisions"][n] = "Rejected"
                 checkpoint()
+                queue_save_confirmation(f"Group {n} rejection saved.")
                 st.rerun()
             if defer_clicked:
                 state["decisions"][n] = "Potential Duplicate"
                 checkpoint()
+                queue_save_confirmation(f"Group {n} marked as a potential duplicate.")
                 st.rerun()
 
 
@@ -1254,7 +1535,7 @@ def show_analysis(rows, state, dataset_id):
     if not by_id:
         st.info("No enhancement requests available for analysis.")
         return
-    rid = st.selectbox("Select an enhancement request", list(by_id), format_func=lambda x: f"{x} — {by_id[x]['Customer']}", key=f"select_{dataset_id}")
+    rid = st.selectbox("Select an enhancement request", list(by_id), format_func=lambda x: f"{display_request_id(x)} — {by_id[x]['Customer']}", key=f"select_{dataset_id}")
     row = by_id[rid]
     st.text(row["Request Description"])
     st.text(row["Reason/ Rationale"])
@@ -1296,11 +1577,13 @@ def show_analysis(rows, state, dataset_id):
                     state["overrides"][rid]={**state["overrides"].get(rid,{}), **entry}
                     state["history"].append(entry.copy())
                     checkpoint()
+                    queue_save_confirmation(f"Rating override saved for {display_request_id(rid)}.", "Business Impact and Technical Complexity ratings and justifications updated.")
                     st.rerun()
         if st.button("Restore AI Ratings & Justifications", key=f"restore_{dataset_id}_{rid}", disabled=rid not in state["overrides"] or row["Status"]=="Merged"):
             state["history"].append({"Request ID":rid,"reason":"Restored AI ratings"})
             state["overrides"].pop(rid,None)
             checkpoint()
+            queue_save_confirmation(f"AI ratings and justifications restored for {display_request_id(rid)}.")
             st.rerun()
         history=[x for x in state["history"] if x["Request ID"]==rid]
         if history:
@@ -1346,36 +1629,40 @@ def attach_global_priority(table, ranked):
 
 def format_grid(builder, columns, inventory_view=False):
     builder.configure_default_column(sortable=True, filter=True, resizable=True, editable=False,
-                                     minWidth=48, wrapHeaderText=True, autoHeaderHeight=False,
-                                     cellStyle={"lineHeight":"1.45", "paddingTop":"6px", "paddingBottom":"6px"})
-    widths = {"Request ID":125,"Customer":135,"Customer Tier":82,"Votes":62,
-              "Business Impact":100,"Strategic Alignment":112,"Technical Complexity":112,"Request Description":240,
-              "Reason/ Rationale":240,"Status":100,"Source IDs":145,"Rank":75,
-              "Priority Score":96,"Priority Ranking":120,"Quadrant Ranking":120,"Priority Band":100}
+                                     minWidth=48, wrapHeaderText=True, autoHeaderHeight=True,
+                                     cellStyle={"lineHeight":"1.3", "paddingTop":"4px", "paddingBottom":"4px"})
+    # Widths reflect legible 19px text with compact padding and filter/sort controls.
+    widths = {"Request ID":120,"Customer":130,"Customer Tier":112,"Votes":78,
+              "Business Impact":110,"Strategic Alignment":122,"Technical Complexity":130,"Request Description":220,
+              "Reason/ Rationale":220,"Status":120,"Source IDs":125,"Rank":75,
+              "Priority Score":102,"Priority Ranking":112,"Quadrant Ranking":112,"Priority Band":100}
     for col in columns:
-        width = ({"Request ID":125,"Priority Ranking":120,"Customer Tier":125,"Votes":105,"Business Impact":115,"Strategic Alignment":125,"Technical Complexity":125,"Status":130}.get(col, widths.get(col,150)) if inventory_view else widths.get(col,150))
+        width = widths.get(col,150)
         opts = {"width": width, "minWidth": width, "suppressSizeToFit": True}
         if col == "Priority Band":
             opts.update(hide=True, lockVisible=True)
-        if col in ("Customer Tier", "Business Impact", "Technical Complexity", "Strategic Alignment", "Priority Score", "Source IDs", "Priority Ranking", "Quadrant Ranking"):
+        if col in ("Request ID", "Customer Tier", "Business Impact", "Technical Complexity", "Strategic Alignment", "Priority Score", "Source IDs", "Priority Ranking", "Quadrant Ranking"):
             opts["headerName"] = col.replace(" ", "\n", 1)
             opts["headerClass"] = "two-line-header"
         if col in ("Request Description", "Reason/ Rationale"):
             opts.update(wrapText=True, autoHeight=True, flex=1, suppressSizeToFit=False)
             if inventory_view:
-                opts.update(minWidth=280)
-        elif col in ("Customer", "Source IDs"):
+                opts.update(minWidth=235)
+        elif col in ("Request ID", "Customer", "Source IDs", "Status"):
             opts.update(wrapText=True, autoHeight=True)
+        if col == "Status":
+            opts.update(status_grid_display())
         if col in ("Rank", "Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Strategic Alignment", "Priority Score"):
-            opts["cellStyle"] = {"textAlign":"center", "lineHeight":"1.45", "paddingTop":"6px"}
+            opts["cellStyle"] = {"textAlign":"center", "lineHeight":"1.3", "paddingTop":"4px"}
         if inventory_view and col in ("Votes", "Business Impact", "Technical Complexity", "Strategic Alignment"):
             opts["headerClass"] = "editable-header two-line-header"
             opts["cellClass"] = "editable-value"
         if col == "Request ID":
+            opts.update(request_id_grid_display())
             opts["pinned"] = "left"
             if not inventory_view:
                 opts["cellStyle"] = JsCode("""function(p) {
-                    var style = {lineHeight:'1.45', paddingTop:'6px', paddingBottom:'6px'};
+                    var style = {lineHeight:'1.3', paddingTop:'4px', paddingBottom:'4px'};
                     if (p.data && p.data.Status === 'Consolidated') {
                         var colors = {High:'#B5D3AC', Medium:'#EFDC91', Low:'#E2B5BF'};
                         style.backgroundColor = colors[p.data['Priority Band']] || '#DCE9F8';
@@ -1385,12 +1672,12 @@ def format_grid(builder, columns, inventory_view=False):
                     return style;
                 }""")
         if col in ("Priority Ranking", "Quadrant Ranking"):
-            opts.update(cellDataType="number", filter="agNumberColumnFilter", cellStyle={"textAlign":"center","fontWeight":"700","fontSize":"16px"}, valueFormatter=JsCode("function(p){return p.value == null || !Number.isFinite(Number(p.value)) ? '' : String(p.value);}"))
+            opts.update(cellDataType="number", filter="agNumberColumnFilter", cellStyle={"textAlign":"center","fontWeight":"700","fontSize":"19px"}, valueFormatter=JsCode("function(p){return p.value == null || !Number.isFinite(Number(p.value)) ? '' : String(p.value);}"))
         if col == "Priority Score":
             opts["valueFormatter"] = JsCode("function(p){return p.value == null ? '' : Number(p.value).toFixed(2);}")
         builder.configure_column(col, **opts)
     lifecycle = "if(p.data.Status==='Merged') return {backgroundColor:'#C5C7CA',color:'#333333'}; if(p.data.Status==='Consolidated') return {backgroundColor:'#B9D2B2',color:'#163653'};" if inventory_view else ""
-    builder.configure_grid_options(getRowStyle=JsCode("function(p){" + lifecycle + "var colors={High:'#D9EAD3',Medium:'#FFF4CC',Low:'#F2DADD'}; var c=colors[p.data['Priority Band']]; return c ? {backgroundColor:c,color:'#222222'} : null;}"), suppressColumnVirtualisation=True, headerHeight=64, domLayout="autoHeight")
+    builder.configure_grid_options(getRowStyle=JsCode("function(p){" + lifecycle + "var colors={High:'#D9EAD3',Medium:'#FFF4CC',Low:'#F2DADD'}; var c=colors[p.data['Priority Band']]; return c ? {backgroundColor:c,color:'#222222'} : null;}"), suppressColumnVirtualisation=True, headerHeight=GRID_HEADER_HEIGHT, rowHeight=40, domLayout="autoHeight")
 
 
 def compact_duplicate_grid(table, key, compact=False):
@@ -1399,15 +1686,15 @@ def compact_duplicate_grid(table, key, compact=False):
         table["Source IDs"] = table["Source IDs"].map(lambda v: ", ".join(map(str,v)) if isinstance(v,(list,tuple)) else str(v) if v is not None else "")
     builder = GridOptionsBuilder.from_dataframe(table)
     format_grid(builder, table.columns)
-    widths = {"Request ID":170,"Customer":175,"Customer Tier":125,"Votes":95,"Business Impact":145,"Technical Complexity":165,"Source IDs":165}
+    widths = {"Request ID":126,"Customer":145,"Customer Tier":112,"Votes":78,"Business Impact":110,"Technical Complexity":130,"Strategic Alignment":122,"Source IDs":125}
     if compact:
-        widths.update({"Request ID":145,"Customer":145,"Customer Tier":100,"Votes":75})
+        widths.update({"Request ID":120,"Customer":135})
     for name in table.columns:
         if name in widths:
             builder.configure_column(name,width=widths[name],minWidth=widths[name],resizable=True)
         elif name in ("Request Description","Reason/ Rationale"):
-            builder.configure_column(name,minWidth=220 if compact else 260,flex=1,wrapText=True,autoHeight=True,resizable=True)
-    builder.configure_grid_options(domLayout="autoHeight",headerHeight=76)
+            builder.configure_column(name,minWidth=220 if compact else 235,flex=1,wrapText=True,autoHeight=True,resizable=True)
+    builder.configure_grid_options(domLayout="autoHeight",headerHeight=GRID_HEADER_HEIGHT, rowHeight=40)
     AgGrid(table, gridOptions=builder.build(), custom_css={
         ".ag-root-wrapper":{"border-radius":"10px","overflow":"hidden","--ag-font-size":"16px"},
         ".ag-header-cell-label":{"justify-content":"center","text-align":"center"},
@@ -1474,7 +1761,7 @@ def table_exports(table, key, inventory_view=False):
     payload = base64.b64encode(tsv.encode('utf-8')).decode('ascii')
     _, a, b, _ = st.columns([2, 1.5, 1.5, 2])
     with a:
-        components.html("""<style>body{margin:0;text-align:center;background:transparent}#status{display:block}</style><button id="copy" title="Copies all saved rows, regardless of grid filters or unsaved edits." style="padding:8px 14px;border:1px solid #aab8c5;border-radius:10px;background:#EDF4FA;color:#142D4E;cursor:pointer;font: bold 15px sans-serif">Copy Table to Clipboard</button><span id="status" role="status" style="margin-left:8px;font:13px sans-serif"></span><textarea id="fallback" hidden style="width:95%;height:40px"></textarea><script>
+        components.html("""<style>body{margin:0;text-align:center;background:transparent}#status{display:block}</style><button id="copy" title="Copies all saved rows, regardless of grid filters or unsaved edits." style="padding:8px 14px;border:1px solid #aab8c5;border-radius:10px;background:#EDF4FA;color:#142D4E;cursor:pointer;font: bold 15px Aptos, Segoe UI, Arial, Verdana, sans-serif">Copy Table to Clipboard</button><span id="status" role="status" style="margin-left:8px;font:13px Aptos, Segoe UI, Arial, Verdana, sans-serif"></span><textarea id="fallback" hidden style="width:95%;height:40px"></textarea><script>
         const text = new TextDecoder().decode(Uint8Array.from(atob('""" + payload + """'), c => c.charCodeAt(0)));
         document.getElementById('copy').onclick = async () => {
           const status = document.getElementById('status');
@@ -1493,7 +1780,7 @@ def priority_legend(inventory_view=False):
     legend = '<span style="background:#D9EAD3;color:#222;font-size:0.875em;padding:3px 8px">High · top 20%</span> &nbsp; <span style="background:#FFF4CC;color:#222;font-size:0.875em;padding:3px 8px">Medium · next 40%</span> &nbsp; <span style="background:#F2DADD;color:#222;font-size:0.875em;padding:3px 8px">Low · bottom 40%</span>'
     if inventory_view:
         legend = legend.replace("High · top", "High Priority · top").replace("Medium · next", "Medium Priority · next").replace("Low · bottom", "Low Priority · bottom").replace("0.875em", "1em")
-        legend += ' &nbsp; <span style="background:#DCE9F8;color:#222;font-size:0.875em;padding:3px 8px">Consolidated</span> &nbsp; <span style="background:#C5C7CA;color:#222;font-size:0.875em;padding:3px 8px">Merged</span>'
+        legend += ' &nbsp; <span style="background:#DCE9F8;color:#222;font-size:0.875em;padding:3px 8px">Combined</span> &nbsp; <span style="background:#C5C7CA;color:#222;font-size:0.875em;padding:3px 8px">Merged</span>'
     st.markdown('<div style="text-align:center;line-height:2">' + legend + '</div>', unsafe_allow_html=True)
 
 
@@ -1517,9 +1804,13 @@ def show_editor(rows, state, dataset_id, weights):
     st.markdown('<div style="height:36px"></div>', unsafe_allow_html=True)
     weights = priority_weights(dataset_id, state)
     if weights != state.get("weights") and sum(weights) == 100:
+        previous_weights = state.get("weights", DEFAULT_WEIGHTS.copy())
         state["weights"] = weights
         checkpoint()
-        st.markdown('<div role="status" style="text-align:center;color:#267334;font-size:20px;font-weight:700">Prioritization weights saved successfully!</div>', unsafe_allow_html=True)
+        weight_labels = ("Customer Tier", "Votes", "Business Impact", "Technical Complexity", "Strategic Alignment")
+        changes_text = "\n".join(f"{weight_labels[i]}: {previous_weights[i]}% → {weights[i]}%"
+                                 for i in (0, 1, 2, 4, 3) if previous_weights[i] != weights[i])
+        queue_save_confirmation("Prioritization weights saved. Priorities recalculated.", changes_text)
     if sum(weights) != 100:
         st.markdown('<div role="alert" style="text-align:center;color:#9B2525;font-size:20px;font-weight:700">Prioritization weights must total 100%. Last saved weights remain in effect.</div>', unsafe_allow_html=True)
         weights = state.get("weights", DEFAULT_WEIGHTS.copy())
@@ -1549,16 +1840,16 @@ def show_editor(rows, state, dataset_id, weights):
     for col in ("Business Impact", "Technical Complexity", "Strategic Alignment"):
         builder.configure_column(col, cellDataType=False, cellEditor="agSelectCellEditor", cellEditorParams={"values":[1,2,3,4,5]}, singleClickEdit=True, valueFormatter=JsCode("function(p){return (p.value==null?'':String(p.value))+(p.data && p.data.Status!=='Merged'?'  ▾':'');}"))
     for col in ("Request Description", "Reason/ Rationale"):
-        builder.configure_column(col, flex=1, minWidth=280, suppressSizeToFit=False)
+        builder.configure_column(col, flex=1, minWidth=235, suppressSizeToFit=False)
     builder.configure_grid_options(onGridReady=JsCode("function(p){p.api.applyColumnState({state:[{colId:'Request Description',flex:1},{colId:'Reason/ Rationale',flex:1}]});}"), stopEditingWhenCellsLoseFocus=True, getRowId=JsCode("function(p) {return p.data['Request ID'];}"))
     builder.configure_grid_options(onGridReady=JsCode("""function(p) {
         p.api.applyColumnState({state:[{colId:'Request Description',flex:1},{colId:'Reason/ Rationale',flex:1}]});
         var mq=window.matchMedia('(max-width:600px)');
         var defs=p.api.getColumnDefs();
-        var widths={'Request ID':108,'Priority Ranking':120,'Customer':112,'Customer Tier':78,'Votes':64};
+        var widths={'Request ID':108,'Priority Ranking':108,'Customer':118,'Customer Tier':110,'Votes':75};
         var style=document.createElement('style');
         style.textContent=`@media(max-width:600px){
-          .ag-header-cell-text{font-size:16px!important;font-weight:700!important;}
+          .ag-header-cell-text{font-size:19px!important;font-weight:700!important;}
           .ag-header-cell,.ag-cell{padding-inline:2px!important;}
           .ag-body-horizontal-scroll,.ag-body-horizontal-scroll-viewport{min-height:34px!important;height:34px!important;max-height:34px!important;}
           .ag-body-horizontal-scroll-viewport{overflow-x:scroll!important;scrollbar-color:#344e65 #dce6ed;}
@@ -1664,8 +1955,11 @@ def show_editor(rows, state, dataset_id, weights):
             else:
                 state.setdefault("edits",{}).setdefault(rid,{})[col] = val
     state["editor_revision"] = revision + 1
-    state["edit_notice"] = f"Saved changes to {len(changes)} request(s). Priority scores recalculated."
     checkpoint()
+    details = [f"{display_request_id(old['Request ID'])}: " + ", ".join(delta) for old, delta in changes[:6]]
+    if len(changes) > 6:
+        details.append(f"… plus {len(changes) - 6} additional requests.")
+    queue_save_confirmation(f"Changes to {len(changes)} request(s) saved. Priority scores recalculated.", "\n".join(details))
     st.rerun()
 
 
@@ -1749,12 +2043,13 @@ def visitor_requests(df, state, dataset_id):
             else:
                 state["visitor_rows"].append(record)
                 state["original_ids"].append(rid)
-            state["edit_notice"] = f"Enhancement request {rid} saved. AI analysis pending."
             checkpoint()
             if rid not in state["analysis"]:
                 analyze_pending(state, [record])
-            state["edit_notice"] = (f"Enhancement request {rid} saved and analyzed. Priority scores recalculated." if rid in state["analysis"] else f"Enhancement request {rid} saved. AI analysis is pending; an administrator can retry it.")
             checkpoint()
+            message = f"Enhancement request {rid} saved."
+            details = "AI analysis completed. Priority scores recalculated." if rid in state["analysis"] else "AI analysis is pending; an administrator can retry it."
+            queue_save_confirmation(message, details)
             st.rerun()
 
 
@@ -1935,12 +2230,12 @@ def show_dashboard_drilldown(active, labels, ranked, groups, drill_key, rows=Non
     # V44.5: responsive drill-down grid, inside the AgGrid iframe.
     builder.configure_grid_options(onGridReady=JsCode("""function(p) {
         var mq = window.matchMedia('(max-width: 600px)');
-        var original = {'Request ID':125,'Priority Ranking':120,'Quadrant Ranking':120,'Priority Score':96};
-        var compact = {'Request ID':108,'Priority Ranking':120,'Quadrant Ranking':120,'Priority Score':96};
+        var original = {'Request ID':120,'Priority Ranking':112,'Quadrant Ranking':112,'Priority Score':102};
+        var compact = {'Request ID':108,'Priority Ranking':108,'Quadrant Ranking':108,'Priority Score':98};
         var defs = p.api.getColumnDefs();
         var style = document.createElement('style');
         style.textContent = `@media (max-width:600px) {
-            .ag-header-cell-text {font-size:16px!important;font-weight:700!important;}
+            .ag-header-cell-text {font-size:19px!important;font-weight:700!important;}
             .ag-header-cell {padding-inline:2px!important;}
             .ag-cell {padding-inline:2px!important;}
             .ag-header-cell[col-id="Priority Ranking"] .ag-header-cell-text {white-space:pre-line!important;overflow-wrap:normal!important;}
@@ -1973,7 +2268,7 @@ def show_dashboard_drilldown(active, labels, ranked, groups, drill_key, rows=Non
     if kind == "metric" and selected == "consolidations":
         by_id = {r["Request ID"]: r for r in rows}
         for r in matching:
-            with st.expander(f"Original requests consolidated into {r['Request ID']}"):
+            with st.expander(f"Original requests consolidated into {display_request_id(r['Request ID'])}"):
                 sources = [by_id[rid] for rid in r.get("Source IDs", []) if rid in by_id]
                 if sources:
                     st.dataframe(pd.DataFrame(sources).reindex(columns=["Request ID", "Customer", "Customer Tier", "Request Description", "Reason/ Rationale"]), hide_index=True, use_container_width=True)
@@ -2076,7 +2371,7 @@ def show_engineering_matrix(rows, state):
                     st.session_state[drill_key+"_matrix_revision"] = st.session_state.get(drill_key+"_matrix_revision",0)+1
         st.markdown('<p style="text-align:center;font-size:18px;font-weight:700;color:#142D4E;margin:0;">Select a functional area bar to view matching requests below.</p>', unsafe_allow_html=True)
         chart = alt.Chart(areas).mark_bar(color="#5485B5", cursor="pointer").encode(y=alt.Y("Functional Area:N", sort="-x", axis=alt.Axis(labelFontSize=17,labelFontWeight="bold",labelLimit=460), title=None), x=alt.X("Requests:Q", axis=alt.Axis(tickMinStep=1)), tooltip=["Functional Area", "Requests"]).properties(height=max(180, len(areas)*36))
-        chart = chart.add_params(area_pick).configure(background="transparent")
+        chart = chart.add_params(area_pick).configure(background="transparent", font=APP_FONT_STACK).configure_axis(labelFont=APP_FONT_STACK, titleFont=APP_FONT_STACK)
         st.markdown("""<style>
         .st-key-functional_area_mobile {display:none!important;}
         @media(max-width:600px){
@@ -2103,7 +2398,7 @@ def show_engineering_matrix(rows, state):
                                 color="#142D4E", cursor="pointer").encode(
             x=alt.X("Requests:Q", scale=scale, axis=None), text="Requests:Q")
         mobile_chart = (bars + names + counts).add_params(mobile_pick).properties(
-            height=alt.Step(62)).configure(background="transparent").configure_view(stroke=None)
+            height=alt.Step(62)).configure(background="transparent", font=APP_FONT_STACK).configure_view(stroke=None)
         with st.container(key="functional_area_mobile"):
             st.altair_chart(mobile_chart, use_container_width=True, key=mobile_key,
                             on_select=lambda: select_area(mobile_key), selection_mode="area_pick")
@@ -2465,6 +2760,7 @@ try:
             df["Request ID"] = df["Request ID"].astype(str).str.strip()
             state = {"original_ids":df["Request ID"].tolist(),"analysis":{},"overrides":{},"history":[],"consolidated":{},"archived":[],"groups":None,"decisions":{},"next_id":1,"name":uploaded_file.name,"weights":DEFAULT_WEIGHTS.copy()}
             save_workflow(dataset_id, df, state)
+            queue_save_confirmation(f"{len(df)} enhancement requests imported and saved.", uploaded_file.name)
         else:
             df, state = loaded
     elif saved:
@@ -2492,8 +2788,10 @@ try:
             df.at[idx, col] = value
     if is_admin():
         access_panel.caption("Saved backlog loaded. SQLite storage is active.")
-    if state.get("edit_notice"):
-        st.success(state.pop("edit_notice"))
+    if "edit_notice" in state:
+        # Older versions persisted notices to the shared backlog: clear without
+        # exposing a previous visitor's save confirmation to a different session.
+        state.pop("edit_notice", None)
         checkpoint()
     source_lookup = {r["Request ID"]: r for r in df.to_dict("records")}
     migrated = False
@@ -2507,10 +2805,6 @@ try:
         checkpoint()
     rows = inventory(df, state)
     if is_admin() and page == "Enhancement Request Inventory (editable)":
-        if st.session_state.pop("sync_success", False):
-            st.success("Backlog synchronization completed.")
-        if st.session_state.get("customer_rename_notice"):
-            st.success(st.session_state.pop("customer_rename_notice"))
         show_customer_rename()
         with st.expander("Product Strategic Direction"):
             objectives = st.text_area("Hypothetical product strategic objectives", value=state.get("strategic_objectives", STRATEGY), max_chars=4000)
@@ -2524,17 +2818,20 @@ try:
                     for key in ("strategic_alignment", "strategic_alignment_rationale"):
                         record.get("Inherited Ratings",{}).pop(key,None)
                 checkpoint()
+                queue_save_confirmation("Strategic objectives saved.", "Run Strategic Alignment analysis to refresh AI alignment ratings.")
                 st.rerun()
             pending_strategy = [r for r in rows if r["Status"] != "Consolidated" and state["analysis"].get(r["Request ID"],{}).get("strategic_alignment") not in range(1,6)]
             st.caption(f"{len(pending_strategy)} original requests awaiting Strategic Alignment analysis. Other ratings are preserved.")
             if st.button("Analyze Strategic Alignment", disabled=not pending_strategy or len(pending_strategy)>50):
                 progress = st.progress(0)
+                strategy_completed = 0
                 for i, record in enumerate(pending_strategy):
                     try:
                         rid = record["Request ID"]
                         result = analyze_strategy(record, state.get("strategic_objectives", STRATEGY))
                         state["analysis"].setdefault(rid,{}).update(result)
                         checkpoint()
+                        strategy_completed += 1
                     except Exception as exc:
                         st.warning(f"{record['Request ID']}: {type(exc).__name__}; retry remaining requests.")
                         break
@@ -2548,6 +2845,7 @@ try:
                             record.setdefault("Inherited Ratings",{})[field] = value
                             state["analysis"].setdefault(record["Request ID"],{})[field] = value
                 checkpoint()
+                queue_analysis_confirmation({"completed": strategy_completed, "total": len(pending_strategy)}, "Strategic Alignment")
                 st.rerun()
         show_backlog_sync(dataset_id)
         with st.container(key="admin_ai_center"), st.expander("AI Analysis Administration", expanded=False):
@@ -2556,6 +2854,7 @@ try:
             st.caption(f"{len(pending)} outstanding requests. Existing analysis and overrides are retained.")
             if st.button("Analyze Outstanding Enhancement Requests", disabled=not pending or len(pending)>50, key="admin_bulk_analysis"):
                 analyze_pending(state, pending)
+                queue_analysis_confirmation(state.get("analysis_notice"), "AI analysis")
                 st.rerun()
             originals = [r for r in rows if r["Status"] != "Consolidated"]
             st.markdown("### Full AI Reanalysis")
@@ -2569,6 +2868,7 @@ try:
                         inherit_consolidation_ratings(state, record, members)
                 state["editor_revision"] = state.get("editor_revision", 0) + 1
                 checkpoint()
+                queue_analysis_confirmation(state.get("analysis_notice"), "AI reanalysis")
                 st.rerun()
             notice = state.get("analysis_notice")
             if notice:
@@ -2633,7 +2933,7 @@ try:
                     grouped_rows.append((record, True))
                 body = "".join(
                     ('<tr class="merged-result">' if result else '<tr>')
-                    + "".join('<td>' + escape(str(record.get(field, ""))) + '</td>'
+                    + "".join('<td>' + escape(str(display_request_id(record.get(field, "")) if field == "Request ID" else record.get(field, ""))) + '</td>'
                               for field in ("Request ID", "Customer", "Request Description")) + '</tr>'
                     for record, result in grouped_rows
                 )
@@ -2662,5 +2962,6 @@ try:
         show_feedback_management()
     if is_admin():
         access_panel.caption("Local SQLite storage; concurrent public use requires deployment safeguards.")
+    render_save_confirmation()
 except Exception as error:
     st.error(f"Application error ({type(error).__name__}).")
